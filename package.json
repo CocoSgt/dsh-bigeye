@@ -1,6 +1,6 @@
 {
   "name": "dsh-bigeye",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Watches a camera, live stream, OBS or video file for what you describe and saves the minutes around it. Runs on your own computer. 盯着画面，你说的事一发生就录下前后一段",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
