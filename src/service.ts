@@ -107,6 +107,14 @@ export class Service {
   /** Over, but still there to look back at. */
   async stop(): Promise<void> { await this.watch?.stop() }
 
+  /** Newer packages, because the person asked for them. */
+  updateSetup(): void {
+    if (this.watch && !this.watch.over) throw new Error('先结束正在盯的，再更新')
+    this.scan?.pause()
+    this.engine.stop()
+    this.setup.update()
+  }
+
   pause(): void { this.watch?.pause() }
   resume(): void { this.watch?.resume() }
 

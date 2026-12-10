@@ -69,6 +69,7 @@ export function apply(ctx: Context, config: Config): void {
 
   const actions: Record<string, (b: any) => unknown> = {
     'setup': () => v.setup.begin(),
+    'setup/update': () => v.updateSetup(),
     'setup/cancel': () => v.setup.cancel(),
     'start': b => v.start({ kind: b.kind, value: b.value, title: b.title }),
     'stop': () => v.stop(),

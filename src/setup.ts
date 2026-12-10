@@ -17,13 +17,17 @@ export const REPO = 'lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct'
 export const REVISION = '9cc2f8890673e66981a4b2f794e2999157b3243b'
 const MODEL_BYTES = 9.95e9
 const PACKAGES = ['torch>=2.6', 'torchvision', 'transformers==5.9.0', 'accelerate>=1.1', 'pillow>=10', 'numpy', 'opencv-python-headless', 'huggingface_hub', 'yt-dlp', 'imageio-ffmpeg']
+/** Earlier lists this version still works with: those who have them need not do anything, but may. */
+const STILL_GOOD: string[] = []
+/** What goes stale by itself: sites change, and it has to follow them. */
+const FRESH = ['yt-dlp']
 const INDEXES = ['https://pypi.org/simple', 'https://mirrors.aliyun.com/pypi/simple']
 const HUBS = ['https://huggingface.co', 'https://hf-mirror.com']
 const PYTHON_MIRROR = 'https://registry.npmmirror.com/-/binary/python-build-standalone'
 
 export type StepId = 'python' | 'packages' | 'model' | 'start'
 export interface Step { id: StepId; state: 'wait' | 'run' | 'done' | 'fail'; pct?: number; detail?: string }
-export interface SetupState { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string }
+export interface SetupState { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string; newer?: boolean }
 
 /** A folder holding the whole model. */
 export function isModel(dir: string): boolean {
@@ -57,8 +61,10 @@ export class Setup {
   private get stamp() { return join(this.at.env, '.bigeye') }
   private get recipe() { return createHash('sha1').update(PACKAGES.join()).digest('hex') }
   private packagesReady(): boolean {
-    try { return existsSync(this.at.python) && readFileSync(this.stamp, 'utf8') === this.recipe } catch { return false }
+    try { return existsSync(this.at.python) && [this.recipe, ...STILL_GOOD].includes(readFileSync(this.stamp, 'utf8')) } catch { return false }
   }
+  /** Is there a newer set of packages, that nobody has to take? */
+  private newer(): boolean { return this.packagesReady() && readFileSync(this.stamp, 'utf8') !== this.recipe }
 
   /** Why this computer cannot run it, if so. */
   private blocked(): string | undefined {
@@ -70,15 +76,17 @@ export class Setup {
   state(): SetupState {
     const ready = this.packagesReady() && !!this.model()
     const bytes = (this.packagesReady() ? 0 : 1.6e9) + (this.model() ? 0 : MODEL_BYTES)
-    return { ...this.s, ready: ready && !this.s.running, bytes, blocked: this.blocked() }
+    return { ...this.s, ready: ready && !this.s.running, bytes, blocked: this.blocked(), newer: this.newer() }
   }
 
   begin(): void { if (!this.s.running) void this.run() }
+  /** Bring the packages up to date, when the person asks for it. The model stays. */
+  update(): void { if (!this.s.running && this.packagesReady()) void this.run(true) }
   cancel(): void { this.abort?.abort() }
 
   private step(id: StepId): Step { return this.s.steps.find(x => x.id === id)! }
 
-  private async run(): Promise<void> {
+  private async run(update = false): Promise<void> {
     const abort = (this.abort = new AbortController())
     this.s = { ready: false, running: true, bytes: 0, steps: (['python', 'packages', 'model', 'start'] as const).map(id => ({ id, state: 'wait' })) }
     let now: StepId = 'python'
@@ -97,19 +105,20 @@ export class Setup {
       if (free.bavail * free.bsize < need + 2e9) throw new Error(`磁盘空间不够：还要 ${Math.ceil((need + 2e9) / 1e9)} GB`)
       let index = INDEXES[0]!
       await go('python', async st => {
-        if (this.packagesReady()) return
+        if (this.packagesReady() && !update) return
         st.detail = '找最快的下载源'
         index = await faster(INDEXES, async i => new URL((await wheels(i)).at(-1)!.url).href)
         this.o.log(`setup: packages from ${index}`)
         const uv = await this.uv(index, st)
+        if (update) return // what is there is built on
         st.detail = '准备 Python'
         const env = { ...process.env, ...(index === INDEXES[0] ? {} : { UV_PYTHON_INSTALL_MIRROR: PYTHON_MIRROR }) }
         await output(uv, ['venv', '--clear', '--python', '>=3.10,<3.14', this.at.env], { env, signal: abort.signal })
       })
       await go('packages', async st => {
-        if (this.packagesReady()) return
+        if (this.packagesReady() && !update) return
         const uv = await this.uv(index, st)
-        const args = ['pip', 'install', '--python', this.at.python, '--index-url', index, ...(process.platform === 'darwin' ? MAC_PACKAGES : ['--torch-backend', 'auto']), ...PACKAGES]
+        const args = ['pip', 'install', '--python', this.at.python, '--index-url', index, ...(process.platform === 'darwin' ? MAC_PACKAGES : ['--torch-backend', 'auto']), ...FRESH.flatMap(p => ['--upgrade-package', p]), ...PACKAGES]
         // uv says what it starts on and what has arrived: "Downloading torch (78.3MiB)", "Downloaded torch".
         const sizes = new Map<string, number>(), got = new Set<string>()
         await output(uv, args, {
