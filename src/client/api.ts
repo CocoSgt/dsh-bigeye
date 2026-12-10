@@ -31,7 +31,7 @@ export interface Step { id: string; state: 'wait' | 'run' | 'done' | 'fail'; pct
 /** Something BigEye does when it sees something. Made in DSH's chat; shown and switched here. */
 export interface Action { id: string; name: string; on: boolean; kept: boolean; when: string; target?: string; quick?: boolean; pointId?: string; does: string; gap: number; runs: number; last?: { at: number; ok: boolean; why?: string; worked?: boolean } }
 export interface State {
-  setup: { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string; newer?: boolean }
+  setup: { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; found?: boolean; blocked?: string; newer?: boolean }
   engine: { status: 'off' | 'starting' | 'ready' | 'failed'; error?: string; device?: string }
   settings: { pre: number; post: number; saveDir: string; notify: boolean; pushKey: string; hands?: boolean; codes?: 'off' | 'copy' | 'fill'; codeSites?: string[] }
   actions?: Action[]; looking?: Record<string, [number, number, number, number]>; mac?: boolean

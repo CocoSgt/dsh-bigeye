@@ -123,7 +123,7 @@ function SetupPage(p: { s: State; act: Act; onClose?(): void }) {
         : setup.running ? <button className="bigeye-btn" onClick={() => p.act('setup/cancel')}>先停一下</button>
           : <>
             <button className="bigeye-btn bigeye-primary bigeye-big" onClick={() => p.act('setup')}>{setup.error ? '再试一次' : begun ? '接着准备' : '一键准备'}</button>
-            {setup.bytes > 0 && <p className="bigeye-note">要下载约 {Math.ceil(setup.bytes / 1e9)} GB，只有这一次{begun ? '，下过的不会重下' : ''}</p>}
+            {setup.bytes > 0 ? <p className="bigeye-note">要下载约 {Math.ceil(setup.bytes / 1e9)} GB，只有这一次{setup.found ? '。模型这台电脑上已经有了，不用再下' : begun ? '，下过的不会重下' : ''}</p> : setup.found && <p className="bigeye-note">模型这台电脑上已经有了，不用再下</p>}
           </>}
     </div>
   </div>

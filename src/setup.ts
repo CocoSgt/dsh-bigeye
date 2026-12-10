@@ -5,9 +5,10 @@
  * faster of the official site and a mirror in China, timed when it starts.
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, statfsSync, statSync, writeFileSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { homedir, totalmem } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { find, output, places, sleep, WIN } from './proc.ts'
 import { MAC_PACKAGES } from './source.ts'
@@ -16,6 +17,8 @@ export const REPO = 'lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct'
 /** The model brings its own code, which runs here: only ever this exact, looked-at version. */
 export const REVISION = '9cc2f8890673e66981a4b2f794e2999157b3243b'
 const MODEL_BYTES = 9.95e9
+/** The big files of it. Found anywhere on this computer, by name and size, they are not fetched again. */
+export const WEIGHTS: Record<string, number> = { 'model-00001-of-00003.safetensors': 4958192968, 'model-00002-of-00003.safetensors': 4995605400, 'model-00003-of-00003.safetensors': 552472944 }
 const PACKAGES = ['torch>=2.6', 'torchvision', 'transformers==5.9.0', 'accelerate>=1.1', 'pillow>=10', 'numpy', 'opencv-python-headless', 'huggingface_hub', 'yt-dlp', 'imageio-ffmpeg']
 /** Earlier lists this version still works with: those who have them need not do anything, but may. */
 const STILL_GOOD: string[] = []
@@ -27,7 +30,7 @@ const PYTHON_MIRROR = 'https://registry.npmmirror.com/-/binary/python-build-stan
 
 export type StepId = 'python' | 'packages' | 'model' | 'start'
 export interface Step { id: StepId; state: 'wait' | 'run' | 'done' | 'fail'; pct?: number; detail?: string }
-export interface SetupState { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string; newer?: boolean }
+export interface SetupState { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string; newer?: boolean; found?: boolean }
 
 /** A folder holding the whole model. */
 export function isModel(dir: string): boolean {
@@ -35,6 +38,31 @@ export function isModel(dir: string): boolean {
     const index = JSON.parse(readFileSync(join(dir, 'model.safetensors.index.json'), 'utf8')) as { weight_map: Record<string, string> }
     return existsSync(join(dir, 'config.json')) && [...new Set(Object.values(index.weight_map))].every(f => statSync(join(dir, f)).size > 1e6)
   } catch { return false }
+}
+
+/** Not looked into: what macOS would ask the person about, and what cannot hold a model. */
+const NOT = new Set(['Library', 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Movies', 'Music', 'Public', 'Applications', 'node_modules', 'site-packages', '__pycache__'])
+/** A folder with the model's big files, from some other program: in the usual caches, or a few folders deep at home. */
+export async function findWeights(home = homedir(), seconds = 20): Promise<string | undefined> {
+  const env = process.env, first = Object.keys(WEIGHTS)[0]!, end = Date.now() + seconds * 1000
+  const whole = (dir: string) => Object.entries(WEIGHTS).every(([f, n]) => { try { return statSync(join(dir, f)).size === n } catch { return false } })
+  const caches = [env.HF_HUB_CACHE, env.HF_HOME, env.MODELSCOPE_CACHE, join(home, '.cache', 'huggingface'), join(home, '.cache', 'modelscope'), join(home, '.cache'), join(home, '.lmstudio')].filter(d => !!d) as string[]
+  let next: [string, number][] = [...caches.map((d): [string, number] => [d, 7]), [home, 5]]
+  const seen = new Set<string>()
+  while (next.length && Date.now() < end) {
+    const now = next
+    next = []
+    for (const [dir, deep] of now) {
+      if (seen.has(dir) || Date.now() > end) continue
+      seen.add(dir)
+      const list = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      if (list.some(f => f.name === first) && whole(dir)) return dir
+      if (deep > 0 && list.length < 3000) for (const f of list) if (f.isDirectory() && !NOT.has(f.name) && (!f.name.startsWith('.') || dir !== home)) next.push([join(dir, f.name), deep - 1])
+    }
+  }
+  // Wherever else (another disk, a folder of downloads): what the Mac itself has listed.
+  if (process.platform === 'darwin') for (const f of (await output('mdfind', ['-name', first], { timeout: 5000 }).catch(() => '')).split('\n')) if (f.endsWith(`/${first}`) && whole(dirname(f))) return dirname(f)
+  return undefined
 }
 
 export class Setup {
@@ -48,7 +76,12 @@ export class Setup {
     modelDir(): string | undefined
     /** Start the model; throws with the reason when it cannot. */
     start(): Promise<void>
-  }) { this.at = places(dataDir) }
+  }) {
+    this.at = places(dataDir)
+    if (!this.model()) void findWeights().then(d => { this.found = d }, () => {})
+  }
+  /** The model's big files, in some other program's folder. */
+  private found?: string
 
   /** Where the model is, if it is anywhere on this computer. */
   model(): string | undefined {
@@ -75,8 +108,8 @@ export class Setup {
 
   state(): SetupState {
     const ready = this.packagesReady() && !!this.model()
-    const bytes = (this.packagesReady() ? 0 : 1.6e9) + (this.model() ? 0 : MODEL_BYTES)
-    return { ...this.s, ready: ready && !this.s.running, bytes, blocked: this.blocked(), newer: this.newer() }
+    const bytes = (this.packagesReady() ? 0 : 1.6e9) + (this.model() || this.found ? 0 : MODEL_BYTES)
+    return { ...this.s, ready: ready && !this.s.running, bytes, blocked: this.blocked(), newer: this.newer(), found: !!this.found }
   }
 
   begin(): void { if (!this.s.running) void this.run() }
@@ -177,7 +210,24 @@ export class Setup {
     writeFileSync(this.mark(packages), '')
   }
 
+  /** Take over the big files from wherever they are. On a Mac that costs no room, and nothing is lost when they are deleted there. */
+  private async adopt(): Promise<boolean> {
+    const from = await findWeights()
+    if (!from || from === this.at.model) return false
+    mkdirSync(this.at.model, { recursive: true })
+    for (const f of Object.keys(WEIGHTS)) {
+      const a = join(from, f), b = join(this.at.model, f)
+      if (existsSync(b)) continue
+      const ways = [() => copyFileSync(a, b, constants.COPYFILE_FICLONE_FORCE), () => linkSync(realpathSync(a), b)]
+      if (!ways.some(way => { try { way(); return true } catch { return false } })) return false
+    }
+    this.o.log(`setup: model files from ${from}`)
+    return true
+  }
+
   private async download(st: Step, signal: AbortSignal): Promise<void> {
+    st.detail = '看看这台电脑上有没有'
+    const own = await this.adopt()
     st.detail = '找最快的下载源'
     const hub = await faster(HUBS, h => `${h}/${REPO}/resolve/${REVISION}/model-00003-of-00003.safetensors`)
     this.o.log(`setup: model from ${hub}`)
@@ -186,6 +236,8 @@ export class Setup {
     const env = { ...process.env, HF_ENDPOINT: hub, HF_HUB_DISABLE_PROGRESS_BARS: '1', HF_HUB_DOWNLOAD_TIMEOUT: '30', ...(hub === HUBS[0] ? {} : { HF_HUB_DISABLE_XET: '1' }) }
     let last = { at: Date.now(), bytes: size(this.at.model) }
     const timer = setInterval(() => {
+      // (The ones that were here are checked to the last byte, and only the small files fetched.)
+      if (own) { st.detail = '这台电脑上有，正在核对'; st.pct = undefined; return }
       const bytes = size(this.at.model), sec = (Date.now() - last.at) / 1000
       st.pct = Math.min(99, Math.floor((bytes / MODEL_BYTES) * 100))
       if (sec >= 3) {
