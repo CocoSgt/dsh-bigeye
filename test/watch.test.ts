@@ -134,3 +134,15 @@ test('a pause is not looked at; what is over can be looked back at, and after a 
     assert.equal(Watch.last(o), undefined)
   } finally { await w?.stop(); rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('what is seen and what is done about it are one line of the record', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bigeye-'))
+  try {
+    const w = new Watch({ kind: 'window', value: 'com.game/1', title: '游戏' }, { dataDir: dir, store: new Store(dir), engine: {} as never, ways: () => ({}) as never, log: () => {} })
+    w.note({ key: 'p', pointId: 'p', what: '鱼漂抖动' })
+    w.note({ key: 'q', what: '背包满了' })
+    w.note({ key: 'p', did: '右键点鱼漂', ok: true })
+    w.note({ key: 'p', did: '右键点鱼漂', ok: false, why: '没看到鱼漂' })
+    assert.deepEqual(w.log.map(({ t: _, ...e }) => e), [{ pointId: 'p', what: '鱼漂抖动', did: '右键点鱼漂', ok: true }, { what: '背包满了' }, { did: '右键点鱼漂', ok: false, why: '没看到鱼漂' }])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

@@ -19,7 +19,7 @@ In DSH, open **Plugins → Install third-party plugin** and enter `dsh-bigeye`. 
    - Going **back** only leaves the page: it goes on watching. **Pause** is a rest. After **End**, all of it can still be looked back at on the timeline.
    - A window that is covered is seen all the same. A minimised one is kept at the edge of the screen, a sliver of it showing (this needs the Accessibility permission), and put back in the end.
 3. **Files**: drop a video in and write what to look for. It lists what it finds as it goes; click one and only that is played.
-4. **Acting on it** (Mac): tell DSH “when … happens, click it for me”. Once it has worked it is remembered. The person has to turn this on in BigEye's settings first. It does not get past human verification and does not pay for anything; most online games forbid automation and may ban you for it.
+4. **Acting on it** (Mac): tell DSH “when … happens, click it for me”. It is done in that app, in the background: your pointer does not move and no window comes to the front. Only what was seen and done is kept, no film. Once it has worked it is remembered. The person has to turn this on in BigEye's settings first. It does not get past human verification and does not pay for anything; most online games forbid automation and may ban you for it.
 
 Each thing to look for can be set to sensitive, normal or strict, and the list changes at once. Describe what can be **seen**: “someone in red” works better than “someone suspicious”.
 

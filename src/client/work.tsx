@@ -253,15 +253,18 @@ export function WatchPage(p: { s: State; w: WatchView; act: Act; home(): void })
   const first = w.frames?.from ?? w.startedAt
   // Looking back at a moment: an ended watch always is, at its last moment unless another was picked.
   const at = clip ? undefined : back ?? (ended ? Math.min(end, w.frames?.to ?? end) : undefined)
-  const status = ended ? <><i className="bigeye-dot" />盯完了 · {hm(w.startedAt)}–{hm(end)}{savedN ? ` · 录下 ${savedN} 段` : ' · 没有录到'}</>
+  // Watched only to act on (with the quick eye): there is nothing that has to be written first.
+  const blank = !points.length && !w.acted
+  const log = w.acted ? w.log ?? [] : [], did = log.filter(e => e.ok).length
+  const status = ended ? <><i className="bigeye-dot" />盯完了 · {hm(w.startedAt)}–{hm(end)}{w.acted ? ` · 替你做了 ${did} 次` : savedN ? ` · 录下 ${savedN} 段` : ' · 没有录到'}</>
     : paused ? <><i className="bigeye-dot bigeye-held" />暂停着，不看也不录</>
-      : w.state === 'running' ? (s.engine.status === 'failed' ? <span className="bigeye-bad">看不了：{s.engine.error}</span> : !points.length ? '' : !active.length ? '都先不盯了' : asleep ? <><i className="bigeye-spin" />正在准备，要等一会儿</>
+      : w.state === 'running' ? (s.engine.status === 'failed' ? <span className="bigeye-bad">看不了：{s.engine.error}</span> : blank ? '' : !active.length && points.length ? '都先不盯了' : asleep ? <><i className="bigeye-spin" />正在准备，要等一会儿</>
         : w.recording ? <><i className="bigeye-dot bigeye-rec" />正在录</> : <><i className="bigeye-dot bigeye-live" />正在盯{now - w.startedAt < 60_000 ? ' · 刚开始' : ` · 已盯 ${span(Math.floor((now - w.startedAt) / 60000) * 60)}`}</>)
         : w.state === 'waiting' ? '等 OBS 把画面推过来' : w.state === 'retrying' ? <><i className="bigeye-spin" />{w.error || '画面断了'}，正在重连</> : w.state === 'failed' ? <span className="bigeye-bad">画面打不开</span> : <><i className="bigeye-spin" />正在接画面</>
   const run = async (route: string) => { setBusy(route); await p.act(route); setBusy('') }
   const keep = async () => { setBusy('window'); const r = await p.act<{ allowed: boolean }>('window'); setBusy(''); if (r) setNeedAx(r.allowed === false) }
 
-  const L = layout(size.w, size.h, { lanes: points.length, aspect, first: !points.length })
+  const L = layout(size.w, size.h, { lanes: points.length, aspect, first: blank })
   // As much of the past as there is something to show, up to ten minutes; a little of what is to come on the right.
   const age = end - w.startedAt, recent = 10 * 60_000
   // A young watch fills the timeline; a long one shows its last ten minutes, or all of it.
@@ -275,7 +278,8 @@ export function WatchPage(p: { s: State; w: WatchView; act: Act; home(): void })
   const cells = useMemo(() => Object.fromEntries(points.map(pt => [pt.id, w.ticks.filter(t => t.s[pt.id] !== undefined).map(t => [t.t, t.s[pt.id]!] as [number, number])])), [w.ticks, points.map(x => x.id).join()])
   const lanes: LaneIn[] = points.map((pt, i) => ({ id: pt.id, name: pt.text, color: colorOf(i), level: LEVELS[pt.level].at, off: !pt.on, cells: cells[pt.id] ?? [] }))
   const showClip = (c: Clip) => { setBack(undefined); setClipId(c.id) }
-  const bands: Band[] = clips.filter(c => c.to > from && c.from < to).map(c => ({ id: c.id, from: c.from, to: c.state === 'recording' ? Math.max(c.to, now) : c.to, kind: c.state, here: c.id === clipId, tip: c.state === 'recording' ? '正在录' : c.state === 'saved' ? `录下了：${c.names.join('、')}（点一下看）` : c.state === 'saving' ? '正在存' : '没存下来', open: c.state === 'saved' ? () => showClip(c) : undefined }))
+  const noted: Band[] = log.filter(e => e.did && e.t > from && e.t < to).map(e => ({ id: `n${e.t}`, from: e.t - 1, to: e.t + 1, kind: e.ok ? 'did' : 'failed', tip: e.ok ? e.did! : `没做成：${e.why ?? ''}` }))
+  const bands: Band[] = noted.concat(clips.filter(c => c.to > from && c.from < to).map(c => ({ id: c.id, from: c.from, to: c.state === 'recording' ? Math.max(c.to, now) : c.to, kind: c.state, here: c.id === clipId, tip: c.state === 'recording' ? '正在录' : c.state === 'saved' ? `录下了：${c.names.join('、')}（点一下看）` : c.state === 'saving' ? '正在存' : '没存下来', open: c.state === 'saved' ? () => showClip(c) : undefined })))
   const quiet = (w.pauses ?? []).map(q => [q[0], q[1] ?? end] as [number, number])
   const frameUrl = (t: number) => `/bigeye/watch/frame?id=${w.id}&t=${Math.round(t / 1000) * 1000}`
   const frames: Frames | undefined = w.frames && w.frames.to > w.frames.from ? { url: frameUrl, lo: w.frames.from, hi: w.frames.to, aspect, slide: !ended && !clip } : undefined
@@ -309,11 +313,16 @@ export function WatchPage(p: { s: State; w: WatchView; act: Act; home(): void })
   const wide = size.w >= 900
   const nowLabel = ended ? '看整场' : '回到现在'
   const sys = w.source.kind === 'camera' || w.source.kind === 'screen' || w.source.kind === 'window'
+  const listName = w.acted && !mine.length ? '记录' : '录到的'
   const listTools = <>
     {s.mac && L.mode === 'shelf' && <button ref={actsBtn} className="bigeye-link bigeye-mute" onClick={() => setActs(!acts)}><Icon.hand size={14} />动作{(s.actions ?? []).length ? ` ${(s.actions ?? []).length}` : ''}</button>}
     {savedN > 0 && <button className="bigeye-link" onClick={() => p.act('reveal')} data-tip="打开录像文件夹"><Icon.folder size={14} />{L.mode === 'side' ? '打开文件夹' : '文件夹'}</button>}
   </>
-  const items = !mine.length ? <Empty>{ended ? <span>这一场没有录到</span> : !points.length ? <span>录到的会列在这里</span> : <span>一发生就录下来，列在这里。{s.settings.pre > 0 ? `发生前的 ${span(s.settings.pre)} 也在里面。` : ''}</span>}</Empty>
+  const logged = [...log].reverse().map((e, i) => <div key={`${e.t}-${log.length - i}`} className="bigeye-item bigeye-log" data-tip={e.why ?? undefined}><div className="bigeye-item-main">
+    <span className={`bigeye-item-pic bigeye-log-ic ${e.did ? e.ok ? 'bigeye-good' : 'bigeye-bad' : ''}`}>{e.did ? e.ok ? <Icon.check /> : <Icon.x /> : <i className="bigeye-dot" style={{ background: colorOf(Math.max(0, points.findIndex(x => x.id === e.pointId))) }} />}</span>
+    <span className="bigeye-item-txt"><b>{hms(e.t)}</b><small><span>{[e.what && `看到${e.what}`, e.did && (e.ok ? e.did : `没做成：${e.why ?? e.did}`)].filter(Boolean).join('，')}</span></small></span>
+  </div></div>)
+  const items = w.acted && !mine.length ? logged.length ? logged : <Empty><span>看到了什么、替你做了什么，都记在这里</span></Empty> : !mine.length ? <Empty>{ended ? <span>这一场没有录到</span> : !points.length ? <span>录到的会列在这里</span> : <span>一发生就录下来，列在这里。{s.settings.pre > 0 ? `发生前的 ${span(s.settings.pre)} 也在里面。` : ''}</span>}</Empty>
     : [...mine].sort((a, b) => b.from - a.from).map(c => <div key={c.id} className={`bigeye-item ${clipId === c.id ? 'bigeye-here' : ''} ${c.state === 'recording' ? 'bigeye-item-rec' : ''}`} style={{ '--bigeye-c': colorOf(points.findIndex(x => x.id === c.pointIds[0])) } as CSSProperties}>
       <button className="bigeye-item-main" disabled={c.state !== 'saved'} onClick={() => showClip(c)} aria-label={`看这一段：${c.names.join('、')}`}>
         <span className="bigeye-item-pic"><img src={`/bigeye/clip/thumb?id=${c.id}`} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = 'hidden' }} />{c.state === 'saved' && <Icon.play size={18} />}</span>
@@ -340,7 +349,7 @@ export function WatchPage(p: { s: State; w: WatchView; act: Act; home(): void })
     <div className="bigeye-main" style={{ height: L.wellH }}>
       <div ref={well} className={`bigeye-well ${rec && !clip && at === undefined ? 'bigeye-recording' : ''}`} style={{ width: L.wellW, height: L.wellH }}>
         {clip ? <video ref={pl.ref} key={clip.id} src={pl.src} preload="auto" playsInline onClick={pl.toggle} {...pl.on} />
-          : at !== undefined ? (frames ? <img key="back" className="bigeye-still" src={frameUrl(Math.min(frames.hi, Math.max(frames.lo, at)))} alt="" onLoad={e => shape(e.currentTarget)} onError={e => { e.currentTarget.style.visibility = 'hidden' }} /> : <div className="bigeye-msg"><b>盯完了</b><small>这一场没有留下画面</small></div>)
+          : at !== undefined ? (frames ? <img key="back" className="bigeye-still" src={frameUrl(Math.min(frames.hi, Math.max(frames.lo, at)))} alt="" onLoad={e => shape(e.currentTarget)} onError={e => { e.currentTarget.style.visibility = 'hidden' }} /> : <div className="bigeye-msg"><b>盯完了</b><small>{w.acted ? '这一场只记了看到什么、做了什么' : '这一场没有留下画面'}</small></div>)
             : w.state === 'waiting' ? <PushInfo url={w.pushUrl} k={s.settings.pushKey} />
               : w.state === 'failed' ? <div className="bigeye-msg"><b>{w.error ?? '画面打不开'}</b><span className="bigeye-rowx">{sys ? <button className="bigeye-btn" onClick={() => p.act('privacy', { kind: w.source.kind === 'camera' ? 'camera' : 'screen' })}>打开系统设置</button> : null}<button className="bigeye-btn bigeye-primary" onClick={() => run('again')}>再试一次</button></span></div>
                 : hidden ? <div className="bigeye-msg"><span className="bigeye-msg-ic"><Icon.mini /></span><b>{w.source.title}最小化了，看不到</b>
@@ -356,11 +365,11 @@ export function WatchPage(p: { s: State; w: WatchView; act: Act; home(): void })
         {!clip && at === undefined && going && w.window === 'tucked' && <span className="bigeye-chip bigeye-chip-tl bigeye-soft" data-tip="窗口最小化了，所以收在屏幕边上露一条缝。结束后放回原处"><Icon.tuck />收在屏幕边上，照样看得到</span>}
         {pl.mending && <div className="bigeye-chip bigeye-chip-c"><i className="bigeye-spin" />正在准备，马上就能跳到那里</div>}
       </div>
-      {L.mode === 'side' && <Finds mode="side" title="录到的" n={mine.length} tools={listTools} listRef={list} under={s.mac ? <Actions s={s} points={points} act={p.act} /> : null}>{items}</Finds>}
+      {L.mode === 'side' && <Finds mode="side" title={listName} n={mine.length || logged.length} tools={listTools} listRef={list} under={s.mac ? <Actions s={s} points={points} act={p.act} /> : null}>{items}</Finds>}
     </div>
-    {L.mode === 'shelf' && <Finds mode="shelf" title="录到的" n={mine.length} tools={listTools} listRef={list}>{items}</Finds>}
+    {L.mode === 'shelf' && <Finds mode="shelf" title={listName} n={mine.length || logged.length} tools={listTools} listRef={list}>{items}</Finds>}
     {acts && <Pop anchor={actsBtn} close={() => setActs(false)} width={340} className="bigeye-acts-pop" label="动作"><Actions s={s} points={points} act={p.act} /></Pop>}
-    {!points.length ? (ended ? <div className="bigeye-first"><h2>盯完了</h2><p>这一场没有写要盯的事。</p></div> : <FirstPoint act={p.act} of="watch" />)
+    {blank ? (ended ? <div className="bigeye-first"><h2>盯完了</h2><p>这一场没有写要盯的事。</p></div> : <FirstPoint act={p.act} of="watch" />)
       : <Dock from={from} to={to} now={ended ? undefined : now} unit={1000} lanes={lanes} laneH={L.laneH} stripH={L.stripH} gutter={L.gutter} join={join} frames={frames} bands={bands} quiet={quiet}
         ctl={<div className={`bigeye-ctl ${clip ? 'bigeye-seg-on' : ''}`} style={clip ? { '--bigeye-c': colorOf(points.findIndex(x => x.id === clip.pointIds[0])) } as CSSProperties : undefined}>
           {clip ? <>
@@ -380,7 +389,7 @@ export function WatchPage(p: { s: State; w: WatchView; act: Act; home(): void })
           {(clip || (back !== undefined)) && <button className="bigeye-btn bigeye-small bigeye-out" onClick={toNow} data-tip="Esc" data-tip-at="above">{ended ? <Icon.whole size={14} /> : <i className="bigeye-dot bigeye-live" />}{nowLabel}</button>}
           {!clip && back === undefined && !ended && age > recent && <div className="bigeye-seg bigeye-range"><button className={!whole ? 'bigeye-on' : ''} onClick={() => setWhole(false)}>最近 {recent / 60_000} 分钟</button><button className={whole ? 'bigeye-on' : ''} onClick={() => setWhole(true)}>整场</button></div>}
         </div>}
-        stripLabel={frames ? '画面' : '录下的'}
+        stripLabel={frames ? '画面' : w.acted ? '替你做的' : '录下的'}
         head={(l, i) => { const pt = points[i]!, hot = going && w.happening.includes(pt.id); return <PointHead pt={pt} i={i} color={l.color} act={p.act} of="watch" locked={ended} stat={hot ? '看到了' : ''} hot={hot} acts={(s.actions ?? []).filter(a => a.on && a.pointId === pt.id).map(a => a.does).join('；')} /> }}
         foot={ended ? <div className="bigeye-add bigeye-full-up">想换一件事盯：点右上角「再盯一次」，再改</div> : <AddPoint n={points.length} act={p.act} of="watch" />}
         focus={clip ? [clip.from, clip.to] : undefined}

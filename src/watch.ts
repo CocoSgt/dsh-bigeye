@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { join } from 'node:path'
 import type { Engine } from './engine.ts'
 import { output, places, run, sleep } from './proc.ts'
-import { place } from './act.ts'
+import { type Note, place } from './act.ts'
 import { ffmpeg } from './setup.ts'
 import { lan, notify, open, play, say, type Input, type Source, type Ways } from './source.ts'
 import { QUICK } from './quick.ts'
@@ -26,6 +26,8 @@ const HISTORY_MS = 12 * 3600_000
 const FRAME_S = 2, FRAMES = 3600
 
 export interface Tick { t: number; s: Record<string, number> }
+/** What was seen, and what was done about it. */
+export interface Entry { t: number; pointId?: string; what?: string; did?: string; ok?: boolean; why?: string }
 interface Piece { file: string; from: number; to: number }
 
 /** `ended` is over, and can be looked back at; `paused` is not looking for now. */
@@ -59,6 +61,12 @@ export class Watch {
   points: Point[]
   /** When it was not looking: from, to (null: still). */
   pauses: [number, number | null][] = []
+  /** What was seen and done. */
+  log: Entry[] = []
+  private keys: string[] = []
+  /** Something is (or was) done by itself here: then no pictures are kept. */
+  acted = false
+  private actedAt = 0
   /** The watched window: to be seen, tucked away at the edge of the screen, or not to be seen at all. */
   window?: 'shown' | 'tucked' | 'hidden'
   /** How long the last look took. */
@@ -88,12 +96,12 @@ export class Watch {
     ways(): Ways
     log(msg: string): void
     /** What is done when something is seen. */
-    act?: { seen(pointId: string): void; feed(grey: Buffer): void }
+    act?: { seen(pointId: string): void; feed(grey: Buffer): void; acting: boolean }
   }, points: Point[] = [], old?: Saved) {
     this.points = points
     if (old) {
       this.id = old.id
-      Object.assign(this, { startedAt: old.startedAt, endedAt: old.endedAt, pauses: old.pauses, ticks: old.ticks, points: old.points })
+      Object.assign(this, { startedAt: old.startedAt, endedAt: old.endedAt, pauses: old.pauses, ticks: old.ticks, points: old.points, log: old.log ?? [], acted: !!old.acted })
       this.state = 'ended'; this.ended = true
     }
     this.ring = join(places(o.dataDir).ring, this.id)
@@ -157,7 +165,7 @@ export class Watch {
     this.o.engine.forget({ session: this.id })
     rmSync(this.ring, { recursive: true, force: true })
     if (why) return
-    const s: Saved = { id: this.id, source: this.source, startedAt: this.startedAt, endedAt: this.endedAt, pauses: this.pauses, points: this.points, ticks: this.ticks }
+    const s: Saved = { id: this.id, source: this.source, startedAt: this.startedAt, endedAt: this.endedAt, pauses: this.pauses, points: this.points, ticks: this.ticks, log: this.log, acted: this.acted }
     try { writeFileSync(join(this.frames, 'watch.json'), JSON.stringify(s)) } catch {}
   }
 
@@ -301,10 +309,20 @@ export class Watch {
       let tr = this.triggers.get(p.id)
       if (!tr) this.triggers.set(p.id, (tr = new Trigger()))
       const began = tr.feed(score, LEVELS[p.level])
-      if (began) { this.o.log(`trigger: ${p.text} ${score}`); this.tell(p); this.o.act?.seen(p.id) }
+      if (began) { this.o.log(`trigger: ${p.text} ${score}`); this.note({ key: p.id, pointId: p.id, what: p.text }); this.tell(p); this.o.act?.seen(p.id) }
       // Goes on: what is being recorded lasts as long. (Also starts the next one when the longest was reached.)
       if (tr.on && p.then.record) this.record(t, p.id, p.text, jpeg, began)
     }
+  }
+
+  /** Write down what was seen, or what was done about it. */
+  note(n: Note): void {
+    const { key, ...e } = n, now = Date.now()
+    // What is done belongs with what was seen just before.
+    const at = e.did ? this.keys.lastIndexOf(key) : -1, was = this.log[at]
+    if (was && !was.did && now - was.t < 20_000) Object.assign(was, e)
+    else { this.log.push({ t: now, ...e }); this.keys.push(key) }
+    if (this.log.length > 2000) { this.log.shift(); this.keys.shift() }
   }
 
   /** Let the person know, wherever they are looking. */
@@ -366,6 +384,9 @@ export class Watch {
 
   private every(): void {
     const now = Date.now(), c = this.active
+    if (this.o.act?.acting && !this.acted) { this.acted = true; this.actedAt = now }
+    // (What was kept before that stays.)
+    if (this.acted) for (const f of this.shots()) if (shotTime(f) >= this.actedAt - 1000) rmSync(join(this.frames, f), { force: true })
     if (Math.floor(now / 1000) % 60 === 0) this.thin()
     if (c) {
       // A little after the end, so that the piece holding it is complete.
@@ -430,13 +451,14 @@ export class Watch {
   summary() {
     return {
       id: this.id, source: this.source, state: this.paused ? 'paused' as const : this.state, error: this.error, startedAt: this.startedAt, endedAt: this.endedAt, pauses: this.pauses, points: this.points, ms: this.ms, pushUrl: this.pushUrl, window: this.window,
+      log: this.log.slice(-300), acted: this.acted,
       frames: this.span(), recording: !!this.active, happening: active(this.points).filter(p => this.happening(p.id)).map(p => p.id),
     }
   }
 }
 
 /** What is kept of a watch that is over. */
-interface Saved { id: string; source: Source; startedAt: number; endedAt: number; pauses: [number, number | null][]; points: Point[]; ticks: Tick[] }
+interface Saved { id: string; source: Source; startedAt: number; endedAt: number; pauses: [number, number | null][]; points: Point[]; ticks: Tick[]; log?: Entry[]; acted?: boolean }
 
 /** 20261210155718.jpg, in this computer's time. */
 const shotTime = (f: string) => { const n = (a: number, b: number) => Number(f.slice(a, b)); return new Date(n(0, 4), n(4, 6) - 1, n(6, 8), n(8, 10), n(10, 12), n(12, 14)).getTime() }

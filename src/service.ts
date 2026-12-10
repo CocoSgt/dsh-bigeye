@@ -36,7 +36,7 @@ export class Service {
     this.setup = new Setup(config.dataDir, { log, modelDir: () => this.store.data.settings.modelDir, start: () => this.engine.start() })
     this.engine = new Engine({ python: at.python, model: () => this.setup.model(), log })
     this.hand = new Hand({ python: () => at.python, ready: () => { this.needReady(); return this.setup.extra(MAC_PACKAGES) }, log })
-    this.actions = new Actions({ store: this.store, hand: this.hand, log, sight: {
+    this.actions = new Actions({ store: this.store, hand: this.hand, log, note: n => { if (!this.watch?.over) this.watch?.note(n) }, sight: {
       source: () => this.watch?.over ? undefined : this.watch?.source, points: () => this.watch?.over ? undefined : this.watch?.points, picture: () => this.watch?.now(),
       find: (jpeg, thing) => this.engine.find(jpeg, thing),
       sees: async (jpeg, what) => { const id = newId(); const r = await this.engine.tick(id, 0, jpeg, [what]); this.engine.forget({ session: id }); return r.scores[0]! },
@@ -253,7 +253,7 @@ export class Service {
     const of = a.of === 'scan' || a.of === 'watch' ? a.of : this.watch && !this.watch.over ? 'watch' : 'scan'
     const all = of === 'scan' ? this.scan?.points : this.watch?.points, p = all?.find(x => x.id === a.id)
     if (!all) throw new Error('先打开一个视频，或盯一路画面')
-    if (a.op === 'add') addPoint(all, String(a.text ?? ''))
+    if (a.op === 'add') { const p = addPoint(all, String(a.text ?? '')); if (of === 'watch' && this.watch?.acted) p.then.record = false }
     else if (!p) throw new Error('没有这一条')
     else if (a.op === 'remove') {
       all.splice(all.indexOf(p), 1)

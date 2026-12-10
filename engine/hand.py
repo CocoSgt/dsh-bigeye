@@ -7,15 +7,18 @@ per line on stdin, one answer per line on stdout, both JSON. `--dry` says what i
     {"op": "read"}                                         the words in the top right corner, where messages pop up
     {"op": "fill", "text": "...", "sites": [...]}          into the box the person is in
 
-A place is {"window": "bundle/number"} or {"screen": 0}; a click is at thousandths of it.
+A place is {"window": "bundle/number"} or {"screen": 0}; a click is at thousandths of it. All of it is handed to
+that app alone, where it is: the pointer does not move, nothing comes to the front, and the person goes on with
+whatever they are doing.
 """
 import json
 import sys
 import threading
 import time
 
+import ApplicationServices as AX
 import Quartz
-from AppKit import NSRunningApplication
+from AppKit import NSEvent, NSRunningApplication
 
 DRY = "--dry" in sys.argv
 KEYS = {
@@ -37,10 +40,13 @@ class No(Exception):
     """Why not, in words for the person."""
 
 
-def post(event, **said):
+def post(event, pid=None, **said):
     global last
     if DRY:
         done.append(said)
+    elif pid:
+        Quartz.CGEventPostToPid(pid, event)
+        return
     else:
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
     last = time.time()
@@ -57,12 +63,16 @@ def bundle_of(pid):
     return (app and app.bundleIdentifier()) or ""
 
 
-def front():
+def front_pid():
     """The app in front: whose window is the first ordinary one."""
     for w in list_windows():
         if w.get("kCGWindowLayer") == 0 and w.get("kCGWindowAlpha", 1) > 0:
-            return bundle_of(w["kCGWindowOwnerPID"])
-    return ""
+            return w["kCGWindowOwnerPID"]
+    return 0
+
+
+def front():
+    return bundle_of(front_pid())
 
 
 def person():
@@ -73,14 +83,8 @@ def person():
     return 3600.0 if last and abs((time.time() - last) - ago) < 0.15 else ago
 
 
-def rect(place):
-    """Where a place is on the screen: (left, top, width, height)."""
-    if "screen" in place:
-        _, ids, n = Quartz.CGGetActiveDisplayList(16, None, None)
-        if place["screen"] >= n:
-            raise No("那块屏幕不在了")
-        b = Quartz.CGDisplayBounds(ids[place["screen"]])
-        return b.origin.x, b.origin.y, b.size.width, b.size.height
+def window_of(place):
+    """The window a place is."""
     bundle, _, number = place["window"].rpartition("/")
     mine = [w for w in list_windows() if w.get("kCGWindowLayer") == 0 and bundle_of(w["kCGWindowOwnerPID"]) == bundle]
     w = next((w for w in mine if str(w["kCGWindowNumber"]) == number), None)
@@ -88,27 +92,89 @@ def rect(place):
         w = max(mine, key=lambda w: w["kCGWindowBounds"]["Width"] * w["kCGWindowBounds"]["Height"])
     if w is None:
         raise No("那个窗口不在屏幕上")
-    b = w["kCGWindowBounds"]
-    return b["X"], b["Y"], b["Width"], b["Height"]
+    return w
 
 
-# ── Moving ──
+def target(place, at):
+    """What a point of a place is in: the window, and where on the screen."""
+    if "window" in place:
+        w = window_of(place)
+        b = w["kCGWindowBounds"]
+        return w, b["X"] + b["Width"] * at[0] / 1000, b["Y"] + b["Height"] * at[1] / 1000
+    _, ids, n = Quartz.CGGetActiveDisplayList(16, None, None)
+    if place.get("screen", 0) >= n:
+        raise No("那块屏幕不在了")
+    s = Quartz.CGDisplayBounds(ids[place.get("screen", 0)])
+    x, y = s.origin.x + s.size.width * at[0] / 1000, s.origin.y + s.size.height * at[1] / 1000
+    for w in list_windows():  # the one on top there
+        b = w["kCGWindowBounds"]
+        if w.get("kCGWindowLayer") == 0 and w.get("kCGWindowAlpha", 1) > 0 and b["X"] <= x < b["X"] + b["Width"] and b["Y"] <= y < b["Y"] + b["Height"]:
+            # This app's own windows are not in the picture.
+            if not bundle_of(w["kCGWindowOwnerPID"]).startswith("com.deepseek."):
+                return w, x, y
+    raise No("那里没有窗口")
 
-def click(x, y, button, times):
-    right = button == "right"
-    down, up = (Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp) if right else (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp)
-    which = Quartz.kCGMouseButtonRight if right else Quartz.kCGMouseButtonLeft
-    post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), 0), move=[round(x), round(y)])
+
+# ── Doing ──
+
+PRESSED = ("AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXMenuButton", "AXPopUpButton", "AXDisclosureTriangle", "AXTabButton")
+
+
+def press(pid, x, y):
+    """What is there is a button, or the like: press it."""
+    err, el = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateApplication(pid), x, y, None)
+    if err != 0 or el is None:
+        return False
+    err, role = AX.AXUIElementCopyAttributeValue(el, "AXRole", None)
+    return err == 0 and role in PRESSED and AX.AXUIElementPerformAction(el, "AXPress") == 0
+
+
+def mouse(w, kind, x, y, nth):
+    """1 left down, 2 left up, 3 right down, 4 right up, 5 moved: for this window, wherever it is."""
+    pid, number, b = w["kCGWindowOwnerPID"], w["kCGWindowNumber"], w["kCGWindowBounds"]
+    e = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+        kind, (x - b["X"], b["Y"] + b["Height"] - y), 0, time.clock_gettime(time.CLOCK_UPTIME_RAW), number, None, nth, 0 if kind == 5 else nth, 1.0).CGEvent()
+    Quartz.CGEventSetLocation(e, (x, y))
+    # Whose it is: without all of these it goes nowhere.
+    for field in (Quartz.kCGMouseEventWindowUnderMousePointer, Quartz.kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, 51, 58):
+        Quartz.CGEventSetIntegerValueField(e, field, number)
+    Quartz.CGEventSetIntegerValueField(e, Quartz.kCGEventTargetUnixProcessID, pid)
+    post(e, pid)
     time.sleep(0.04)
+
+
+def awake(w, yes):
+    """Let the app think it is (no longer) the one in front: a left click in one that is not is only taken as coming to it."""
+    e = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+        13, (0, 0), 0, time.clock_gettime(time.CLOCK_UPTIME_RAW), w["kCGWindowNumber"], None, 1 if yes else 2, 0, 0)
+    post(e.CGEvent(), w["kCGWindowOwnerPID"])
+    time.sleep(0.08)
+
+
+def click(w, x, y, button, times):
+    pid, b = w["kCGWindowOwnerPID"], w["kCGWindowBounds"]
+    right = button == "right"
+    if DRY:
+        done.append({"click": [round(x), round(y)], "button": button, "window": w["kCGWindowNumber"]})
+        return
+    if not right and times == 1 and press(pid, x, y):
+        return
+    behind = not right and front_pid() != pid
+    if behind:
+        awake(w, True)
+        # In its title bar, where that does nothing: from then on its clicks count.
+        top = b["X"] + b["Width"] / 2, b["Y"] + 4
+        mouse(w, 1, *top, 1)
+        mouse(w, 2, *top, 1)
+    mouse(w, 5, x, y, 0)
     for n in range(1, times + 1):
-        for kind in (down, up):
-            e = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), which)
-            Quartz.CGEventSetIntegerValueField(e, Quartz.kCGMouseEventClickState, n)
-            post(e, **({"click": [round(x), round(y)], "button": button} if kind == up else {"press": button}))
-            time.sleep(0.04)
+        for kind in (3, 4) if right else (1, 2):
+            mouse(w, kind, x, y, n)
+    if behind:
+        awake(w, False)
 
 
-def key(keys):
+def key(keys, pid=None):
     """One key, or a combination: "space", "cmd+shift+4"."""
     *mods, name = [k.strip().lower() for k in keys.replace("++", "+=").split("+")]
     if name not in KEYS or any(m not in MODS for m in mods):
@@ -119,16 +185,16 @@ def key(keys):
     for is_down in (True, False):
         e = Quartz.CGEventCreateKeyboardEvent(None, KEYS[name], is_down)
         Quartz.CGEventSetFlags(e, flags)
-        post(e, **({"key": keys} if is_down else {}))
+        post(e, pid, **({"key": keys} if is_down else {}))
         time.sleep(0.03)
 
 
-def write(text):
+def write(text, pid=None):
     for at in range(0, len(text), 16):
         for is_down in (True, False):
             e = Quartz.CGEventCreateKeyboardEvent(None, 0, is_down)
             Quartz.CGEventKeyboardSetUnicodeString(e, len(text[at : at + 16]), text[at : at + 16])
-            post(e, **({"type": text[at : at + 16]} if is_down else {}))
+            post(e, pid, **({"type": text[at : at + 16]} if is_down else {}))
         time.sleep(0.02)
 
 
@@ -141,24 +207,18 @@ def do(q):
         Quartz.CGRequestPostEventAccess()  # the system asks the person
         raise No("先在系统设置的「辅助功能」里允许 DSH")
     place, steps = q.get("on") or {}, q["steps"]
-    for n, s in enumerate(steps):
-        # Before every step: the person may have taken over, or gone to something else.
-        if place.get("window") and not DRY and front() != place["window"].rpartition("/")[0]:
-            raise No("那个窗口没在最前面")
-        if s["do"] != "wait" and person() < q.get("still", 0.6):
-            raise No("你正在用鼠标或键盘")
-        if s["do"] == "click":
-            left, top, width, height = rect(place)
-            x, y = left + width * s["at"][0] / 1000, top + height * s["at"][1] / 1000
-            if not any(b.origin.x <= x < b.origin.x + b.size.width - 3 and b.origin.y <= y < b.origin.y + b.size.height for b in map(Quartz.CGDisplayBounds, Quartz.CGGetActiveDisplayList(16, None, None)[1])):
-                raise No("那个窗口收在屏幕边上，点不到")
-            click(x, y, s.get("button", "left"), s.get("times", 1))
-        elif s["do"] == "key":
-            key(s["keys"])
-        elif s["do"] == "type":
-            write(s["text"])
-        elif s["do"] == "wait":
+    for s in steps:
+        if s["do"] == "wait":
             time.sleep(min(30, float(s["seconds"])))
+        elif s["do"] == "click":
+            click(*target(place, s["at"]), s.get("button", "left"), s.get("times", 1))
+        else:
+            # Keys go to the app that is watched; to whatever is in front when it is a whole screen. Only there can
+            # they get among what the person is typing.
+            pid = window_of(place)["kCGWindowOwnerPID"] if "window" in place else None
+            if (pid is None or front_pid() == pid) and person() < q.get("still", 0.6) and not DRY:
+                raise No("你正在用鼠标或键盘")
+            key(s["keys"], pid) if s["do"] == "key" else write(s["text"], pid)
     return {"done": list(done)} if DRY else {}
 
 
@@ -199,7 +259,6 @@ def read():
 
 def fill(q):
     """Into the box the person is in, if it is an empty one on a page they said may have it."""
-    import ApplicationServices as AX
     from urllib.parse import urlparse
 
     def get(el, name):

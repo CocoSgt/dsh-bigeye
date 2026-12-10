@@ -82,7 +82,9 @@ test('when the float dips it is right-clicked where it is', () => bench(async ({
 }))
 
 test('seen by the model: the thing is looked for, then clicked; it has worked, so it is remembered', () => bench(async ({ store, actions, asked, points }) => {
+  points.push({ id: 'other', text: '有人', on: true, level: 'normal', then: { record: true, sound: '', say: false } })
   const a = actions.add({ ...FISH, check: '鱼漂不见了' })
+  assert.equal(points.shift()!.then.record, false, 'an app that is acted on is not filmed')
   assert.equal(points[0]!.text, '鱼漂抖动')
   assert.equal(points[0]!.then.record, false, 'only for the action, so nothing is recorded')
   actions.seen(points[0]!.id)

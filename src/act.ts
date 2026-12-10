@@ -85,6 +85,9 @@ export const inWords = (list: Step[]) => list.map(s => s.do === 'click' ? `${s.t
 /** More than this in a minute is not what anybody meant. */
 const PER_MINUTE = 40
 
+/** What was seen, what was done: all that is kept of a watch that acts on an app. `key` ties the two together. */
+export interface Note { key: string; pointId?: string; what?: string; did?: string; ok?: boolean; why?: string }
+
 export interface Sight {
   source(): Source | undefined
   /** What is looked for in the picture that is watched now. */
@@ -106,7 +109,7 @@ export class Actions {
   private readonly recent: number[] = []
   private readonly misses = new Map<string, number>()
 
-  constructor(private readonly o: { store: Store; hand: Pick<Hand, 'ask'>; sight: Sight; log(m: string): void; open?(what: string): void }) {}
+  constructor(private readonly o: { store: Store; hand: Pick<Hand, 'ask'>; sight: Sight; log(m: string): void; open?(what: string): void; note?(e: Note): void }) {}
 
   get list(): Action[] { return this.o.store.data.actions }
   /** Those that may be done here and now. */
@@ -120,6 +123,8 @@ export class Actions {
     }
   }
 
+  /** Is something done by itself in what is watched now? */
+  get acting(): boolean { return this.live.length > 0 }
   /** Is anything waiting for the quick eye? */
   get quick(): boolean { return this.live.some(a => a.quick) }
   /** Where the quick eye is looking now, for the page. */
@@ -136,6 +141,8 @@ export class Actions {
     const known = points.some(p => p.text === when)
     const point = a.quick ? undefined : addPoint(points, when)
     if (point && !known) point.then = { ...point.then, record: false }
+    // From now on this is about what is seen and done: no films of it, unless somebody asks for them again.
+    for (const p of points) p.then.record = false
     const x: Action = {
       id: newId(), name: String(a.name ?? '').trim().slice(0, 40) || when, when, steps: list, on: true, kept: false, runs: 0, gap: Math.min(3600, Math.max(1, Number(a.gap) || 3)),
       ...(target ? { target } : {}), ...(a.quick ? { quick: true } : {}), where, ...(point ? { pointId: point.id } : {}), ...(a.check ? { check: String(a.check).trim().slice(0, 80) } : {}),
@@ -176,7 +183,7 @@ export class Actions {
       const e = this.eyes.get(a.id)
       // It may have gone, or be somewhere else by now.
       if (!e || Date.now() - e.since > 20_000) { void this.locate(a); if (!e) continue }
-      if (e!.eye.feed(grey)) { this.eyes.delete(a.id); void this.run(a, e!.eye.box) }
+      if (e!.eye.feed(grey)) { this.eyes.delete(a.id); this.o.note?.({ key: a.pointId ?? a.id, what: a.when }); void this.run(a, e!.eye.box) }
     }
   }
 
@@ -206,6 +213,7 @@ export class Actions {
     this.rest.set(a.id, Date.now() + a.gap * 1000)
     a.last = { at: Date.now(), ok: r.ok, ...(r.why ? { why: r.why } : {}) }
     this.o.log(`action: ${a.name}: ${r.ok ? 'done' : r.why}`)
+    this.o.note?.({ key: a.pointId ?? a.id, pointId: a.pointId, did: inWords(a.steps).replaceAll('它', a.target ?? '它'), ok: r.ok, ...(r.why ? { why: r.why } : {}) })
     if (r.ok) {
       a.runs++
       this.misses.delete(a.id)

@@ -7,7 +7,7 @@ import { RULER, scoreAt } from './api.ts'
 
 export interface Found { from: number; to: number; key: string }
 export interface LaneIn { id: string; name: string; color: string; level: number; cells: [number, number][]; bands?: Found[]; off?: boolean }
-export interface Band { id: string; from: number; to: number; kind: 'saved' | 'recording' | 'saving' | 'failed'; tip: string; open?(): void; here?: boolean }
+export interface Band { id: string; from: number; to: number; kind: 'saved' | 'recording' | 'saving' | 'failed' | 'did'; tip: string; open?(): void; here?: boolean }
 /** Small pictures of the moments of a stretch. */
 export interface Frames { url(t: number): string; lo: number; hi: number; aspect: number; slide?: boolean }
 

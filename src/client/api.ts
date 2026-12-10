@@ -20,6 +20,8 @@ export interface WatchView {
   id: string; source: Source; state: 'opening' | 'waiting' | 'running' | 'retrying' | 'failed' | 'paused' | 'ended'; error?: string
   startedAt: number; endedAt?: number; pauses: [number, number | null][]; points: Point[]; ticks: Tick[]; ms: number; pushUrl?: string
   recording: boolean; happening: string[]
+  /** Something is done by itself here: then what was seen and done is what is kept. */
+  acted?: boolean; log?: { t: number; pointId?: string; what?: string; did?: string; ok?: boolean; why?: string }[]
   /** The stretch of which small pictures were kept (watch/frame). */
   frames: { from: number; to: number } | null
   /** A window being watched: in sight, put at the edge of the screen, or out of sight. */

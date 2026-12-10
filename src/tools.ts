@@ -47,11 +47,12 @@ export function tools(v: Service): Tool[] {
     } },
     { name: 'bigeye_find', title: '找东西在哪', kind: 'read', description: '在正在盯的画面里找一样东西，返回它的位置：[左, 上, 右, 下]，以画面的千分之一为单位；没有就是 null。要先用 bigeye_watch 盯着一路画面。', parameters: obj({ thing: str('找什么，如「鱼漂」「确定按钮」') }, ['thing']), execute: async a => v.find(a.thing) },
     { name: 'bigeye_action', title: '发生时做一个操作', kind: 'edit', description: `用户说“当……的时候，就帮我……”时用：看到某件事就自动点鼠标、按键、输入。做成一次就记住，以后直接照做，不用再经过你。
-步骤：① 用 bigeye_watch 盯着那个应用窗口（window）或屏幕（screen），要点鼠标就只能是这两种；② op=add 建动作；③ op=try 试一次，把结果告诉用户、问对不对；④ 对了就 op=remember 记住，不对就 remove 再建。已经记住的动作在 bigeye_status 的 actions 里，用户再提起时 op=on / off 就行。
+步骤：① 用 bigeye_watch 盯着那个应用的窗口（window），或屏幕（screen），要点鼠标就只能是这两种；② op=add 建动作；③ op=try 试一次，把结果告诉用户、问对不对；④ 对了就 op=remember 记住，不对就 remove 再建。已经记住的动作在 bigeye_status 的 actions 里，用户再提起时 op=on / off 就行。
 - when：看得见的情况，一句话，如「鱼漂抖动」。target：点的是什么，如「鱼漂」，每次现找位置。
 - quick=true：反应要快（动一下就要点）时用：先由模型找到 target，再紧盯那一小块，一动就做，反应约 0.1 秒，但看不懂内容；不加就是模型每秒看一次，看得懂，反应约 1–4 秒。
 - steps：click（button、times，不给 at 就点 target；at 是画面千分之一的固定位置）、key（如 space、cmd+shift+4）、type、wait、open（网址或应用名）。
 - check：成功后该看到什么，如「鱼漂不见了」；看到了就自动记住。gap：两次之间至少几秒。
+操作是在后台直接交给那个应用的：不动用户的鼠标，不切窗口，不影响用户做别的事；所以尽量盯应用窗口而不是整个屏幕。这一场只记看到了什么、做了什么，不录像。个别应用（多是游戏）不理后台的点击，试一次没反应就如实告诉用户。
 mayClickAndType 为 false 时，请用户自己在 BigEye 里打开「允许操作鼠标键盘」，你不能代开。
 不要用它付款、转账、发消息、删除东西，或过人机验证（图形验证码、滑块等）：这些只提醒用户，由用户自己来。联网游戏大多禁止自动操作，用户要用在游戏里时提醒一句可能封号。`, parameters: obj({ op: { type: 'string', enum: ['add', 'try', 'remember', 'on', 'off', 'remove'] }, id: str('动作的 id 或名字（add 以外都要）'), name: str('给动作起个短名字，如「钓鱼收竿」'), when: str('什么情况'), target: str('点的是什么'), quick: { type: 'boolean' }, steps: { type: 'array', items: { type: 'object', properties: { do: { type: 'string', enum: ['click', 'key', 'type', 'wait', 'open'] }, button: { type: 'string', enum: ['left', 'right'] }, times: { type: 'number', enum: [1, 2] }, at: { type: 'array', items: { type: 'number' } }, keys: { type: 'string' }, text: { type: 'string' }, seconds: { type: 'number' }, what: { type: 'string' } }, required: ['do'] } }, check: str('成功后该看到什么'), gap: { type: 'number' } }, ['op']), async execute(a) {
       const r = a.op === 'remember' ? await v.action({ op: 'set', id: a.id, kept: true, on: true }) : a.op === 'on' || a.op === 'off' ? await v.action({ op: 'set', id: a.id, on: a.op === 'on' }) : await v.action(a)
