@@ -8,8 +8,10 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { join } from 'node:path'
 import type { Engine } from './engine.ts'
 import { output, places, run, sleep } from './proc.ts'
+import { place } from './act.ts'
 import { ffmpeg } from './setup.ts'
 import { lan, notify, open, play, say, type Input, type Source, type Ways } from './source.ts'
+import { QUICK } from './quick.ts'
 import { type Clip, LEVELS, newId, type Point, type Store } from './store.ts'
 
 /** A recording goes on while its trigger lasts, up to this; then a new one starts. */
@@ -74,6 +76,8 @@ export class Watch {
     engine: Engine
     ways(): Ways
     log(msg: string): void
+    /** What is done when something is seen. */
+    act?: { seen(pointId: string): void; feed(grey: Buffer): void }
   }) {
     this.ring = join(places(o.dataDir).ring, this.id)
   }
@@ -120,15 +124,26 @@ export class Watch {
     const run1 = ++this.runNo
     const bin = ffmpeg(this.o.dataDir)
     const encode = process.platform === 'darwin' ? ['-c:v', 'h264_videotoolbox', '-b:v', '5M', '-pix_fmt', 'yuv420p'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
+    const quick = !!this.o.act && place(this.source) !== undefined
     const ff = run(bin, [
       '-hide_banner', '-loglevel', 'warning', '-nostdin', '-y', ...input.args,
       '-map', '0:v:0', ...(input.audio ? ['-map', input.audio, '-c:a', 'aac', '-b:a', '128k'] : []),
       ...(input.copy ? ['-c:v', 'copy'] : [...encode, '-r', '25', '-g', '50']),
       '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', '-reset_timestamps', '1', join(this.ring, `${String(run1).padStart(4, '0')}-%08d.ts`),
       '-map', '0:v:0', '-an', '-vf', "fps=6,scale='min(1280,iw)':-2", '-q:v', '5', '-f', 'mjpeg', 'pipe:1',
-    ], { stdio: [input.feed ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+      ...(quick ? ['-map', '0:v:0', '-an', '-vf', `fps=${QUICK.fps},scale=${QUICK.width}:${QUICK.height},format=gray`, '-f', 'rawvideo', 'pipe:3'] : []),
+    ], { stdio: [input.feed ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(quick ? ['pipe' as const] : [])] })
     this.ff = ff
     input.feed?.stdout!.pipe(ff.stdin!)
+    if (quick) {
+      const size = QUICK.width * QUICK.height
+      let grey: Buffer = Buffer.alloc(0)
+      ;(ff.stdio[3] as NodeJS.ReadableStream).on('data', (b: Buffer) => {
+        grey = grey.length ? Buffer.concat([grey, b]) : b
+        // Only the newest counts, should it not keep up.
+        for (; grey.length >= size; grey = grey.subarray(size)) if (grey.length < size * 4) this.o.act!.feed(Buffer.from(grey.subarray(0, size)))
+      })
+    }
     let buf: Buffer = Buffer.alloc(0), tail = ''
     const begun = Date.now()
     ff.stdout!.on('data', (b: Buffer) => {
@@ -183,6 +198,9 @@ export class Watch {
     for (const v of this.viewers) if (v.writableLength < 2e6) send(v, jpeg)
   }
 
+  /** The newest picture, unless it is an old one. */
+  now(): Buffer | undefined { return this.frame && Date.now() - this.frame.at < 5000 ? this.frame.jpeg : undefined }
+
   /** Show the picture on a page for as long as it stays. */
   view(res: ServerResponse): void {
     res.writeHead(200, { 'content-type': 'multipart/x-mixed-replace; boundary=frame', 'cache-control': 'no-store' })
@@ -225,7 +243,7 @@ export class Watch {
       let tr = this.triggers.get(p.id)
       if (!tr) this.triggers.set(p.id, (tr = new Trigger()))
       const began = tr.feed(score, LEVELS[p.level])
-      if (began) { this.o.log(`trigger: ${p.text} ${score}`); this.tell(p) }
+      if (began) { this.o.log(`trigger: ${p.text} ${score}`); this.tell(p); this.o.act?.seen(p.id) }
       // Goes on: what is being recorded lasts as long. (Also starts the next one when the longest was reached.)
       if (tr.on && p.then.record) this.record(t, p.id, p.text, jpeg, began)
     }

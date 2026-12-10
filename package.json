@@ -29,6 +29,7 @@
     "lib",
     "engine/engine.py",
     "engine/window.py",
+    "engine/hand.py",
     "cordis.patch.yml",
     "icon.png",
     "locale/*.json",

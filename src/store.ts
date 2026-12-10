@@ -16,6 +16,35 @@ const THEN: Then = { record: true, sound: '', say: false }
 /** One thing to look for. */
 export interface Point { id: string; text: string; on: boolean; level: Level; then: Then }
 
+/** A step of an action. A click without `at` goes to the middle of what the action is about. */
+export type Step =
+  | { do: 'click'; button: 'left' | 'right'; times: 1 | 2; at?: [number, number] }
+  | { do: 'key'; keys: string }
+  | { do: 'type'; text: string }
+  | { do: 'wait'; seconds: number }
+  | { do: 'open'; what: string }
+
+/** Something done when something is seen. */
+export interface Action {
+  id: string
+  name: string
+  on: boolean
+  /** It has worked, and is remembered. */
+  kept: boolean
+  /** What has to happen, in words; seen by the model, or (quick) as `target` starting to move. */
+  when: string
+  target?: string
+  quick?: boolean
+  pointId?: string
+  steps: Step[]
+  /** What should be seen afterwards if it worked. */
+  check?: string
+  /** Seconds before it may be done again. */
+  gap: number
+  runs: number
+  last?: { at: number; ok: boolean; why?: string; worked?: boolean }
+}
+
 /** A saved recording. */
 export interface Clip {
   id: string
@@ -40,11 +69,16 @@ export interface Settings {
   post: number
   saveDir: string
   notify: boolean
+  /** May it click and type? Only the person can allow it, on the page. */
+  hands: boolean
+  /** Codes that come by text message: copy them; type them in, on these sites. */
+  codes: 'off' | 'copy' | 'fill'
+  codeSites: string[]
   modelDir?: string
   pushKey: string
 }
 
-interface Data { settings: Settings; points: Point[]; clips: Clip[]; scans: ScanInfo[]; recents: Source[] }
+interface Data { settings: Settings; points: Point[]; actions: Action[]; clips: Clip[]; scans: ScanInfo[]; recents: Source[] }
 
 export const newId = () => randomBytes(5).toString('hex')
 
@@ -56,8 +90,8 @@ export class Store {
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, 'bigeye.json')
     const defaults: Data = {
-      settings: { pre: 60, post: 60, saveDir: join(homedir(), process.platform === 'darwin' ? 'Movies' : 'Videos', 'BigEye'), notify: true, pushKey: `bigeye-${newId().slice(0, 4)}` },
-      points: [], clips: [], scans: [], recents: [],
+      settings: { pre: 60, post: 60, saveDir: join(homedir(), process.platform === 'darwin' ? 'Movies' : 'Videos', 'BigEye'), notify: true, hands: false, codes: 'off', codeSites: [], pushKey: `bigeye-${newId().slice(0, 4)}` },
+      points: [], actions: [], clips: [], scans: [], recents: [],
     }
     let saved: Partial<Data> = {}
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) } catch {}

@@ -105,7 +105,8 @@ function device(s: Source, attempt: number): string[] {
 
 export interface Window { id: string; app: string; title: string; width: number; height: number }
 const SCRIPT = fileURLToPath(new URL('../engine/window.py', import.meta.url))
-export const WINDOW_PACKAGES = ['pyobjc-framework-ScreenCaptureKit', 'pyobjc-framework-Quartz', 'pyobjc-framework-CoreMedia']
+/** What it takes to see one window, and to click: a few MB, fetched when first needed. */
+export const MAC_PACKAGES = ['pyobjc-framework-ScreenCaptureKit', 'pyobjc-framework-Quartz', 'pyobjc-framework-CoreMedia', 'pyobjc-framework-Vision', 'pyobjc-framework-ApplicationServices']
 
 /** The windows there are; asks for permission to record the screen, the first time. */
 export async function windows(python: string): Promise<{ allowed: boolean; windows: Window[] }> {
@@ -167,8 +168,8 @@ export async function cameraAllowed(): Promise<boolean> {
   return s !== '1' && s !== '2'
 }
 
-export function privacySettings(kind: 'camera' | 'screen'): void {
-  if (process.platform === 'darwin') spawn('open', [`x-apple.systempreferences:com.apple.preference.security?${kind === 'camera' ? 'Privacy_Camera' : 'Privacy_ScreenCapture'}`], { stdio: 'ignore' }).on('error', () => {})
+export function privacySettings(kind: 'camera' | 'screen' | 'hands'): void {
+  if (process.platform === 'darwin') spawn('open', [`x-apple.systempreferences:com.apple.preference.security?${{ camera: 'Privacy_Camera', screen: 'Privacy_ScreenCapture', hands: 'Privacy_Accessibility' }[kind]}`], { stdio: 'ignore' }).on('error', () => {})
   if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', 'ms-settings:privacy-webcam'], { stdio: 'ignore' }).on('error', () => {})
 }
 

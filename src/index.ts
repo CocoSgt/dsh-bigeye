@@ -81,10 +81,12 @@ export function apply(ctx: Context, config: Config): void {
     'scan/cut': async b => ({ files: await v.cut(b) }),
     'fetch/cancel': () => v.cancelFetch(),
     'sound': b => v.sound(b.sound),
+    'action': b => v.action(b),
+    'hand': () => v.hand.ask({ op: 'state' }),
     'clip/remove': b => v.removeClip(b.id),
     'clip/reveal': b => { const f = v.clip(b.id)?.file; if (f) reveal(f) },
     'reveal': () => { mkdirSync(v.store.data.settings.saveDir, { recursive: true }); reveal(join(v.store.data.settings.saveDir, '.')) },
-    'privacy': b => privacySettings(b.kind === 'screen' ? 'screen' : 'camera'),
+    'privacy': b => privacySettings(b.kind === 'screen' || b.kind === 'hands' ? b.kind : 'camera'),
   }
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

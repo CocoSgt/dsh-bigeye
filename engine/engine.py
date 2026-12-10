@@ -23,6 +23,7 @@ import copy
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -36,6 +37,8 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 CONTEXT = 2
 # Longest side the model sees, in pixels.
 SIDE = 576
+# The same when it has to say where something is.
+FIND_SIDE = 960
 MAX_SESSIONS = 4
 
 YES = ("是", "Yes", "yes")
@@ -114,12 +117,12 @@ class Eye:
 
     # -- pictures ---------------------------------------------------------------------------------
 
-    def picture(self, image):
+    def picture(self, image, side: int = SIDE):
         """A picture as (features, patch positions, how many tokens it takes)."""
         torch = self.torch
         w, h = image.size
         unit = 16 * self.merge
-        scale = min(1.0, SIDE / max(w, h))
+        scale = min(1.0, side / max(w, h))
         size = (max(unit, round(w * scale / unit) * unit), max(unit, round(h * scale / unit) * unit))
         if image.size != size:
             image = image.resize(size)
@@ -161,15 +164,17 @@ class Eye:
     def _embed(self, ids: list[int]):
         return self.core.get_input_embeddings()(self.torch.tensor([ids], device=self.device)).to(self.dtype)
 
-    def _watch(self, frames):
+    def _watch(self, frames, still: bool = False):
         """Read frames [(t, features, patch positions)]: (token ids, patch positions, cache)."""
         ids = self.tok.encode("<|im_start|>user\n", add_special_tokens=False)
         spans, pps = [], []
         for t, feats, pp in frames:
-            ids += self.tok.encode(f"<{t - frames[0][0]:.1f} seconds><|vision_start|>", add_special_tokens=False)
+            # One picture by itself comes without a time, as the model was trained with.
+            when = "" if still else f"<{t - frames[0][0]:.1f} seconds>"
+            ids += self.tok.encode(f"{when}<|vision_start|>", add_special_tokens=False)
             spans.append((len(ids), feats))
             ids += [self.image_id] * feats.shape[0]
-            ids += self.tok.encode("<|vision_end|>\n", add_special_tokens=False)
+            ids += self.tok.encode("<|vision_end|>" if still else "<|vision_end|>\n", add_special_tokens=False)
             pps.append(pp)
         embeds = self._embed(ids)
         for at, feats in spans:
@@ -185,6 +190,23 @@ class Eye:
         probs = self.torch.softmax(logits, -1)
         yes, no = probs[self.yes].sum().item(), probs[self.no].sum().item()
         return yes / (yes + no + 1e-9)
+
+    def _tell(self, seen, question: str, longest: int = 40) -> str:
+        """A short answer in words."""
+        ids, pps, cache = seen
+        cache = copy.deepcopy(cache)
+        ids = ids + self.tok.encode(f"{question}<|im_end|>\n<|im_start|>assistant\n", add_special_tokens=False)
+        done, out = len(seen[0]), []
+        end = self.tok.convert_tokens_to_ids("<|im_end|>")
+        while len(out) < longest:
+            hidden = self._forward(self._embed(ids[done:]), self._positions(ids, pps)[:, :, done:], cache).last_hidden_state
+            done = len(ids)
+            nxt = int(self.head(hidden[:, -1:]).float()[0, -1].argmax())
+            if nxt == end:
+                break
+            out.append(nxt)
+            ids.append(nxt)
+        return self.tok.decode(out)
 
     # -- what the plugin asks ---------------------------------------------------------------------
 
@@ -209,6 +231,25 @@ class Eye:
             run.held = list(run.tinies)
             run.said = {p: round(self._ask(seen, question(p)), 4) for p in points}
             return [run.said[p] for p in points]
+
+    def find(self, jpeg: bytes, thing: str) -> list[int] | None:
+        """Where a thing is in a picture: left, top, right, bottom in thousandths. None when it is not there."""
+        from PIL import Image
+
+        with self.lock, self.torch.inference_mode():
+            image = Image.open(io.BytesIO(jpeg)).convert("RGB")
+            seen = self._watch([(0.0, *self.picture(image, FIND_SIDE))], still=True)
+            # Asked for the place of something that is not there, the model names one all the same.
+            if self._ask(seen, f"画面里有没有{thing}？只回答“是”或“否”。") < 0.5:
+                return None
+            m = re.findall(r"\d+(?:\.\d+)?", self._tell(seen, f"请给出“{thing}”在画面里的边界框坐标，格式 [x1, y1, x2, y2]。"))
+            if len(m) < 4:
+                return None
+            box = [float(v) for v in m[:4]]
+            if max(box) <= 1:
+                box = [v * 1000 for v in box]
+            box = [min(1000, round(v)) for v in box]
+            return box if box[2] > box[0] and box[3] > box[1] else None
 
     def session(self, sid: str) -> Run:
         if sid not in self.runs and len(self.runs) >= MAX_SESSIONS:
@@ -350,6 +391,8 @@ def serve(eye_box: dict, port: int, token: str) -> None:
                     return self.reply(200, {"duration": film.duration, "fps": film.fps, "size": film.size})
                 elif self.path == "/look":
                     scores = eye_box["scanner"].look(q["path"], float(q["t"]), points)
+                elif self.path == "/find":
+                    return self.reply(200, {"box": eye.find(base64.b64decode(q["jpeg"]), str(q["thing"]))})
                 elif self.path == "/forget":
                     with eye.lock:
                         eye.runs.pop(str(q.get("session")), None)

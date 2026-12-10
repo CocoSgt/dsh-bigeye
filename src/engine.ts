@@ -94,6 +94,11 @@ export class Engine {
   look(path: string, t: number, points: string[]): Promise<{ scores: number[] | null; ms: number }> {
     return this.ask('/look', { path, t, points })
   }
+  /** Where a thing is in a picture (thousandths of it), if it is there. */
+  async find(jpeg: Buffer, thing: string): Promise<[number, number, number, number] | undefined> {
+    const r = await this.ask<{ box: [number, number, number, number] | null }>('/find', { jpeg: jpeg.toString('base64'), thing })
+    return r.box ?? undefined
+  }
   file(path: string): Promise<{ duration: number; fps: number; size: [number, number] }> { return this.ask('/file', { path }) }
   forget(q: { session?: string; path?: string }): void { if (this.status === 'ready') this.ask('/forget', q).catch(() => {}) }
 }
