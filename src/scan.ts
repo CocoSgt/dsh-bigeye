@@ -196,4 +196,14 @@ export class Scan {
   }
 }
 
+/** A picture of a film that is not open, for the start page: a little way in, past a black beginning. */
+export async function poster(dataDir: string, info: ScanInfo): Promise<string> {
+  const dir = places(dataDir).thumbs, file = join(dir, `${info.id}-poster.jpg`)
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true })
+    await output(ffmpeg(dataDir), ['-loglevel', 'error', '-nostdin', '-y', '-ss', String(Math.min(30, (info.duration || 4) * 0.25)), '-i', info.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', file], { timeout: 20_000 })
+  }
+  return file
+}
+
 export const scanInfo = (path: string, title?: string, uploaded = false): ScanInfo => ({ id: newId(), path, title: title ?? basename(path), duration: 0, at: Date.now(), ...(uploaded ? { uploaded } : {}) })

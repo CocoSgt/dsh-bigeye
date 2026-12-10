@@ -14,17 +14,24 @@ let panel: { select(id: string | null): void } | undefined
 
 function Button(p: { wide?: boolean }) {
   const here = useOpen()
-  const [at, setAt] = useState<'' | 'on' | 'rec'>('')
+  const [at, setAt] = useState<{ k: '' | 'on' | 'rec' | 'seen'; say: string }>({ k: '', say: '' })
   useEffect(() => {
-    const look = () => fetch(`/bigeye/state?since=${Date.now()}`).then(r => r.json()).then(s => setAt(!s.watch ? '' : s.watch.recording ? 'rec' : 'on')).catch(() => {})
+    let timer: ReturnType<typeof setTimeout>, on = true
+    const look = () => fetch(`/bigeye/state?since=${Date.now()}`).then(r => r.json()).then(s => {
+      if (!on) return
+      const w = s.watch
+      // Out of sight most of the time: say what has just been seen, then what is going on.
+      const seen = w && (s.points.find((x: any) => w.happening?.includes(x.id))?.text ?? s.clips.find((c: any) => c.source === w.source.title && Date.now() - c.at < 20_000)?.names?.[0])
+      setAt(!w ? { k: '', say: '' } : seen ? { k: 'seen', say: `刚看到 ${seen}` } : w.recording ? { k: 'rec', say: '正在录' } : { k: 'on', say: '正在盯' })
+      timer = setTimeout(look, w ? 2000 : 5000)
+    }).catch(() => { timer = setTimeout(look, 5000) })
     void look()
-    const timer = setInterval(look, 4000)
-    return () => clearInterval(timer)
+    return () => { on = false; clearTimeout(timer) }
   }, [])
-  return <button className={`vg-side ${p.wide ? 'wide' : 'rail'} ${here ? 'here' : ''}`} title="BigEye" onClick={() => panel ? panel.select(PANEL) : setOpen(true)}>
-    <span className={`eye ${at}`}><img src={LOGO} alt="" /></span>
-    {p.wide && <span className="label">BigEye</span>}
-    {p.wide && at && <span className="meta">{at === 'rec' ? '正在录' : '监看中'}</span>}
+  return <button className={`vg-side ${p.wide ? 'vg-side-wide' : 'vg-side-rail'} ${here ? 'vg-side-here' : ''}`} title="BigEye" onClick={() => panel ? panel.select(PANEL) : setOpen(true)}>
+    <span className={`vg-side-eye ${at.k ? `vg-side-${at.k}` : ''}`}><img src={LOGO} alt="" /></span>
+    {p.wide && <span className="vg-side-label">BigEye</span>}
+    {p.wide && at.k && <span className={`vg-side-meta ${at.k === 'seen' ? 'vg-side-hot' : ''}`}>{at.say}</span>}
   </button>
 }
 function Overlay() { const here = useOpen(); return !panel && here ? <div className="vg-page">{createElement(App, { onClose: () => setOpen(false) })}</div> : null }

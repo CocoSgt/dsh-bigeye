@@ -9,6 +9,7 @@ import { basename, extname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { places } from './proc.ts'
+import { poster } from './scan.ts'
 import { Service } from './service.ts'
 import { privacySettings, reveal } from './source.ts'
 import { newId } from './store.ts'
@@ -103,6 +104,7 @@ export function apply(ctx: Context, config: Config): void {
         if (route === 'clip/thumb') return sendFile(req, res, join(places(config.dataDir).thumbs, `${basename(q.get('id') ?? '')}.jpg`))
         if (route === 'film') { const s = v.scan; return sendFile(req, res, s?.info.id === q.get('id') ? (s!.proxy.file ?? s!.info.path) : undefined) }
         if (route === 'film/thumb') { const s = v.scan; return sendFile(req, res, s?.info.id === q.get('id') ? await s!.thumb(Number(q.get('t')) || 0) : undefined) }
+        if (route === 'poster') { const info = v.store.data.scans.find(x => x.id === q.get('id')); return sendFile(req, res, info && existsSync(info.path) ? await poster(config.dataDir, info).catch(() => undefined) : undefined) }
         return send(res, 404, { error: 'no such page' })
       }
       // A header of our own: another site's page cannot send it.
