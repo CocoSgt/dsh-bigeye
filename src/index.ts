@@ -80,6 +80,7 @@ export function apply(ctx: Context, config: Config): void {
     'scan/proxy': () => { void v.scan?.makeProxy() },
     'scan/cut': async b => ({ files: await v.cut(b) }),
     'fetch/cancel': () => v.cancelFetch(),
+    'sound': b => v.sound(b.sound),
     'clip/remove': b => v.removeClip(b.id),
     'clip/reveal': b => { const f = v.clip(b.id)?.file; if (f) reveal(f) },
     'reveal': () => { mkdirSync(v.store.data.settings.saveDir, { recursive: true }); reveal(join(v.store.data.settings.saveDir, '.')) },
@@ -93,6 +94,8 @@ export function apply(ctx: Context, config: Config): void {
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (route === 'state') return send(res, 200, v.state(Number(q.get('since')) || 0))
         if (route === 'devices') return send(res, 200, { devices: await v.devices() })
+        if (route === 'windows') return send(res, 200, await v.windows())
+        if (route === 'windows/thumb') return sendFile(req, res, await v.windowThumb(q.get('id') ?? ''))
         if (route === 'live') { if (!v.watch) { res.writeHead(404); res.end(); return } return v.watch.view(res) }
         if (route === 'clip') return sendFile(req, res, v.clip(q.get('id') ?? '')?.file)
         if (route === 'clip/thumb') return sendFile(req, res, join(places(config.dataDir).thumbs, `${basename(q.get('id') ?? '')}.jpg`))

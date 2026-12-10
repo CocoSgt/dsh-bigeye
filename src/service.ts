@@ -1,4 +1,5 @@
 /** Everything BigEye can do, for the page and for the agent alike. */
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -6,8 +7,8 @@ import { Engine } from './engine.ts'
 import { output, places } from './proc.ts'
 import { hits, Scan, scanInfo } from './scan.ts'
 import { ffmpeg, Setup } from './setup.ts'
-import { cameraAllowed, devices, open, privacySettings, type Source, type Ways } from './source.ts'
-import { type Level, LEVELS, newId, Store } from './store.ts'
+import { cameraAllowed, devices, open, play, privacySettings, type Sound, SOUNDS, type Source, type Ways, WINDOW_PACKAGES, windows, windowThumb } from './source.ts'
+import { type Level, LEVELS, newId, Store, type Then } from './store.ts'
 import { safe, Watch } from './watch.ts'
 
 export interface Config { dataDir: string; rtmpPort: number }
@@ -50,7 +51,7 @@ export class Service {
 
   async start(s: Source): Promise<{ scan?: boolean; fetching?: boolean }> {
     this.needReady()
-    if (!['camera', 'screen', 'url', 'push', 'replay'].includes(s.kind)) throw new Error('不认识这种画面')
+    if (!['camera', 'screen', 'window', 'url', 'push', 'replay'].includes(s.kind)) throw new Error('不认识这种画面')
     s = { kind: s.kind, value: String(s.value ?? '').trim(), title: String(s.title || s.value || 'OBS') }
     if (s.kind === 'url') {
       if (existsSync(tilde(s.value))) return this.openFile(tilde(s.value))
@@ -71,6 +72,24 @@ export class Service {
   }
 
   async stop(): Promise<void> { const w = this.watch; this.watch = undefined; await w?.stop() }
+
+  /** The windows there are to watch. What it takes to see them is fetched the first time (a few MB, seconds). */
+  async windows() {
+    if (process.platform !== 'darwin') return { supported: false, allowed: false, windows: [] }
+    this.needReady()
+    await this.setup.extra(WINDOW_PACKAGES)
+    return { supported: true, ...await windows(places(this.config.dataDir).python) }
+  }
+
+  /** A picture of a window now. */
+  async windowThumb(id: string): Promise<string> {
+    const dir = places(this.config.dataDir).thumbs, file = join(dir, `window-${createHash('sha1').update(id).digest('hex').slice(0, 12)}.jpg`)
+    mkdirSync(dir, { recursive: true })
+    await windowThumb(places(this.config.dataDir).python, id, file)
+    return file
+  }
+
+  sound(name: unknown): void { if (SOUNDS.includes(name as Sound)) play(name as Sound) }
 
   devices() { return devices(ffmpeg(this.config.dataDir)) }
 
@@ -129,7 +148,7 @@ export class Service {
 
   // ── What to look for ──
 
-  points(a: { op: string; id?: string; text?: string; level?: string; on?: boolean }) {
+  points(a: { op: string; id?: string; text?: string; level?: string; on?: boolean; then?: Partial<Then> }) {
     const all = this.store.data.points, p = all.find(x => x.id === a.id)
     if (a.op === 'add') this.store.add(String(a.text ?? ''))
     else if (!p) throw new Error('没有这一条')
@@ -137,6 +156,9 @@ export class Service {
     else if (a.op === 'set') {
       if (a.level && a.level in LEVELS) p.level = a.level as Level
       if (typeof a.on === 'boolean') p.on = a.on
+      if (typeof a.then?.record === 'boolean') p.then.record = a.then.record
+      if (typeof a.then?.say === 'boolean') p.then.say = a.then.say
+      if (a.then?.sound === '' || SOUNDS.includes(a.then?.sound as Sound)) p.then.sound = a.then!.sound!
       // Another wording is another thing to look for: nothing known about the old one holds.
       if (a.text?.trim() && a.text.trim() !== p.text) { p.text = a.text.trim().slice(0, 80); p.id = newId() }
     }

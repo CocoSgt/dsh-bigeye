@@ -1,11 +1,12 @@
 /** Where pictures come from: cameras, the screen, network cameras, live pages, OBS, files. */
-import { execFile, spawn } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { networkInterfaces } from 'node:os'
-import { output } from './proc.ts'
+import { output, run } from './proc.ts'
 
-/** camera/screen: value is the device. url: any address. push: OBS sends here. replay: a file played as if live. */
-export type Kind = 'camera' | 'screen' | 'url' | 'push' | 'replay'
+/** camera/screen: value is the device. window: one app's window (bundle/number). url: any address. push: OBS sends here. replay: a file played as if live. */
+export type Kind = 'camera' | 'screen' | 'window' | 'url' | 'push' | 'replay'
 export interface Source { kind: Kind; value: string; title: string }
 
 export interface Device { id: string; name: string; kind: 'camera' | 'screen' }
@@ -20,6 +21,8 @@ export interface Input {
   title?: string
   /** A recorded video, not something live. */
   vod?: boolean
+  /** What gives the pictures, through a pipe (a window). */
+  feed?: ChildProcess
 }
 
 const QUEUE = ['-thread_queue_size', '1024']
@@ -75,6 +78,7 @@ export interface Ways { ffmpeg: string; python: string; rtmpPort: number; pushKe
 /** How to open a source now (a live page's address is looked up afresh each time: they expire). */
 export async function open(s: Source, w: Ways, attempt = 0): Promise<Input> {
   if (s.kind === 'camera' || s.kind === 'screen') return { args: device(s, attempt), copy: false }
+  if (s.kind === 'window') return window(s, w)
   if (s.kind === 'push') return { args: [...QUEUE, '-listen', '1', '-i', `rtmp://0.0.0.0:${w.rtmpPort}/live/${w.pushKey}`], audio: '0:a:0?', copy: true }
   if (s.kind === 'replay') return { args: ['-re', '-i', s.value], audio: '0:a:0?', copy: await h264(w.ffmpeg, ['-i', s.value]) }
   const url = s.value
@@ -95,6 +99,29 @@ function device(s: Source, attempt: number): string[] {
   }
   if (process.platform === 'win32') return screen ? [...QUEUE, '-f', 'gdigrab', '-framerate', '15', '-i', 'desktop'] : [...QUEUE, '-f', 'dshow', '-rtbufsize', '256M', '-i', `video=${s.value}`]
   return screen ? [...QUEUE, '-f', 'x11grab', '-framerate', '15', '-i', s.value] : [...QUEUE, '-f', 'v4l2', '-framerate', '30', '-i', s.value]
+}
+
+// ── One app's window (macOS) ──
+
+export interface Window { id: string; app: string; title: string; width: number; height: number }
+const SCRIPT = fileURLToPath(new URL('../engine/window.py', import.meta.url))
+export const WINDOW_PACKAGES = ['pyobjc-framework-ScreenCaptureKit', 'pyobjc-framework-Quartz', 'pyobjc-framework-CoreMedia']
+
+/** The windows there are; asks for permission to record the screen, the first time. */
+export async function windows(python: string): Promise<{ allowed: boolean; windows: Window[] }> {
+  return JSON.parse(await output(python, [SCRIPT, 'list', '--ask'], { timeout: 20_000 }))
+}
+export const windowThumb = (python: string, id: string, file: string) => output(python, [SCRIPT, 'thumb', id, file], { timeout: 15_000 })
+
+async function window(s: Source, w: Ways): Promise<Input> {
+  const feed = run(w.python, ['-u', SCRIPT, 'stream', s.value], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const size = await new Promise<{ width: number; height: number; fps: number }>((ok, no) => {
+    let err = ''
+    const timer = setTimeout(() => { feed.kill('SIGKILL'); no(new Error('录不到这个窗口')) }, 20_000)
+    feed.stderr!.on('data', b => { err += b; const m = /^\{.*\}$/m.exec(err); if (m) { clearTimeout(timer); ok(JSON.parse(m[0])) } })
+    feed.on('exit', code => { clearTimeout(timer); no(new Error(code === 3 ? '窗口关了，打开它就接着盯' : code === 4 ? '录不到屏幕：到系统设置里允许屏幕录制' : err.trim().split('\n').at(-1) || '录不到这个窗口')) })
+  })
+  return { args: [...QUEUE, '-f', 'rawvideo', '-pixel_format', 'bgra', '-video_size', `${size.width}x${size.height}`, '-framerate', String(size.fps), '-i', 'pipe:0'], copy: false, feed }
 }
 
 async function h264(ffmpeg: string, args: string[]): Promise<boolean> {
@@ -149,6 +176,27 @@ export function privacySettings(kind: 'camera' | 'screen'): void {
 export function reveal(file: string): void {
   const [cmd, args] = process.platform === 'darwin' ? ['open', ['-R', file]] as const : process.platform === 'win32' ? ['explorer', [`/select,${file}`]] as const : ['xdg-open', [file.replace(/\/[^/]*$/, '')]] as const
   spawn(cmd, args, { stdio: 'ignore' }).on('error', () => {})
+}
+
+export const SOUNDS = ['ding', 'bell', 'alarm'] as const
+export type Sound = typeof SOUNDS[number]
+const MAC_SOUND = { ding: ['Glass', 1], bell: ['Ping', 3], alarm: ['Sosumi', 5] } as const
+
+/** Make a sound: one ding, a bell rung three times, an alarm. */
+export function play(sound: Sound): void {
+  if (process.platform === 'darwin') {
+    const [name, times] = MAC_SOUND[sound]
+    execFile('/bin/sh', ['-c', `for i in ${Array.from({ length: times }, (_, i) => i).join(' ')}; do afplay -v 2 /System/Library/Sounds/${name}.aiff & sleep 0.45; done; wait`], () => {})
+  } else if (process.platform === 'win32') {
+    execFile('powershell', ['-NoProfile', '-Command', `1..${{ ding: 1, bell: 3, alarm: 6 }[sound]} | % { [console]::beep(${sound === 'alarm' ? 1400 : 1000}, 250); Start-Sleep -Milliseconds 120 }`], () => {})
+  } else execFile('/bin/sh', ['-c', `f=/usr/share/sounds/freedesktop/stereo/${{ ding: 'message', bell: 'bell', alarm: 'alarm-clock-elapsed' }[sound]}.oga; paplay "$f" || pw-play "$f"`], () => {})
+}
+
+/** Say it aloud. */
+export function say(text: string): void {
+  if (process.platform === 'darwin') execFile('say', ['--', text], () => {})
+  else if (process.platform === 'win32') execFile('powershell', ['-NoProfile', '-Command', 'Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:BIGEYE_SAY)'], { env: { ...process.env, BIGEYE_SAY: text } }, () => {})
+  else execFile('spd-say', ['--', text], () => {})
 }
 
 export function notify(title: string, text: string): void {

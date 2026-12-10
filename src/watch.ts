@@ -9,8 +9,8 @@ import { join } from 'node:path'
 import type { Engine } from './engine.ts'
 import { output, places, run, sleep } from './proc.ts'
 import { ffmpeg } from './setup.ts'
-import { lan, notify, open, type Input, type Source, type Ways } from './source.ts'
-import { type Clip, LEVELS, newId, type Store } from './store.ts'
+import { lan, notify, open, play, say, type Input, type Source, type Ways } from './source.ts'
+import { type Clip, LEVELS, newId, type Point, type Store } from './store.ts'
 
 /** A recording goes on while its trigger lasts, up to this; then a new one starts. */
 const LONGEST_MS = 10 * 60_000
@@ -59,6 +59,7 @@ export class Watch {
   private seen = 0
   private readonly viewers = new Set<ServerResponse>()
   private readonly triggers = new Map<string, Trigger>()
+  private readonly told = new Map<string, number>()
   private active?: Clip
   private clock?: NodeJS.Timeout
   private readonly ring: string
@@ -107,7 +108,7 @@ export class Watch {
     let input: Input
     try {
       input = await open(this.source, this.o.ways(), this.attempts)
-      if (this.ended) return
+      if (this.ended) { input.feed?.kill('SIGKILL'); return }
       if (input.vod) { await this.stop('这是录好的视频，请拖进来扫读'); return }
       if (input.title && /^https?:/.test(this.source.title)) this.source.title = input.title
     } catch (err) { this.again((err as Error).message); return }
@@ -125,8 +126,9 @@ export class Watch {
       ...(input.copy ? ['-c:v', 'copy'] : [...encode, '-r', '25', '-g', '50']),
       '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', '-reset_timestamps', '1', join(this.ring, `${String(run1).padStart(4, '0')}-%08d.ts`),
       '-map', '0:v:0', '-an', '-vf', "fps=6,scale='min(1280,iw)':-2", '-q:v', '5', '-f', 'mjpeg', 'pipe:1',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    ], { stdio: [input.feed ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
     this.ff = ff
+    input.feed?.stdout!.pipe(ff.stdin!)
     let buf: Buffer = Buffer.alloc(0), tail = ''
     const begun = Date.now()
     ff.stdout!.on('data', (b: Buffer) => {
@@ -150,10 +152,12 @@ export class Watch {
     }, 12_000)
     ff.on('exit', code => {
       clearTimeout(silent)
+      input.feed?.kill('SIGKILL')
       if (this.ff !== ff) return
       this.ff = undefined
       if (Date.now() - begun > 30_000) this.attempts = 0
       if (this.source.kind === 'replay' && code === 0) { void this.stop(); return }
+      if (this.source.kind === 'window') { this.again('窗口关了，打开它就接着盯'); return }
       this.again(plain(tail, this.source) ?? (code ? `画面断了（${code}）` : '画面断了'))
     })
   }
@@ -221,10 +225,20 @@ export class Watch {
       let tr = this.triggers.get(p.id)
       if (!tr) this.triggers.set(p.id, (tr = new Trigger()))
       const began = tr.feed(score, LEVELS[p.level])
-      if (began) this.o.log(`trigger: ${p.text} ${score}`)
+      if (began) { this.o.log(`trigger: ${p.text} ${score}`); this.tell(p) }
       // Goes on: what is being recorded lasts as long. (Also starts the next one when the longest was reached.)
-      if (tr.on) this.record(t, p.id, p.text, jpeg, began)
+      if (tr.on && p.then.record) this.record(t, p.id, p.text, jpeg, began)
     }
+  }
+
+  /** Let the person know, wherever they are looking. */
+  private tell(p: Point): void {
+    // Something that comes and goes does not ring all the time.
+    if (Date.now() - (this.told.get(p.id) ?? 0) < 10_000) return
+    this.told.set(p.id, Date.now())
+    if (p.then.sound) play(p.then.sound)
+    if (p.then.say) setTimeout(() => say(p.text), p.then.sound ? 900 : 0)
+    if (this.o.store.data.settings.notify) notify('BigEye', `${p.text}（${this.source.title}）`)
   }
 
   /** Is this point happening now? */
@@ -245,7 +259,6 @@ export class Watch {
       mkdirSync(places(this.o.dataDir).thumbs, { recursive: true })
       writeFileSync(join(places(this.o.dataDir).thumbs, `${c.id}.jpg`), jpeg)
       store.save()
-      if (store.data.settings.notify) notify('BigEye', `${name}（${this.source.title}）`)
       return
     }
     const c = this.active
@@ -253,7 +266,6 @@ export class Watch {
     if (began && !c.pointIds.includes(pointId)) {
       c.pointIds.push(pointId); c.names.push(name)
       store.save()
-      if (store.data.settings.notify) notify('BigEye', `${name}（${this.source.title}）`)
     }
   }
 

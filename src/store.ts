@@ -3,14 +3,18 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import type { Source } from './source.ts'
+import type { Sound, Source } from './source.ts'
 
 /** How easily a point fires: the probability it has to reach. */
 export const LEVELS = { loose: 0.45, normal: 0.6, strict: 0.8 } as const
 export type Level = keyof typeof LEVELS
 
+/** What happens when it is seen (in a live picture). */
+export interface Then { record: boolean; sound: Sound | ''; say: boolean }
+const THEN: Then = { record: true, sound: '', say: false }
+
 /** One thing to look for. */
-export interface Point { id: string; text: string; on: boolean; level: Level }
+export interface Point { id: string; text: string; on: boolean; level: Level; then: Then }
 
 /** A saved recording. */
 export interface Clip {
@@ -58,6 +62,7 @@ export class Store {
     let saved: Partial<Data> = {}
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) } catch {}
     this.data = { ...defaults, ...saved, settings: { ...defaults.settings, ...saved.settings } }
+    for (const p of this.data.points) p.then = { ...THEN, ...p.then }
     // Being recorded when the app went away: saved if it got that far, else gone.
     for (const c of this.data.clips) if (c.state === 'recording' || c.state === 'saving') {
       if (c.file && existsSync(c.file) && statSync(c.file).size) c.state = 'saved'
@@ -80,7 +85,7 @@ export class Store {
     const same = this.data.points.find(p => p.text === text)
     if (same) { same.on = true; this.save(); return same }
     if (this.data.points.length >= 6) throw new Error('最多盯 6 件事')
-    const p: Point = { id: newId(), text, on: true, level: 'normal' }
+    const p: Point = { id: newId(), text, on: true, level: 'normal', then: { ...THEN } }
     this.data.points.push(p)
     this.save()
     return p

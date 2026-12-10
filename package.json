@@ -28,6 +28,7 @@
   "files": [
     "lib",
     "engine/engine.py",
+    "engine/window.py",
     "cordis.patch.yml",
     "icon.png",
     "locale/*.json",

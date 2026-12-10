@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { find, places } from '../src/proc.ts'
@@ -52,4 +52,36 @@ test('records the seconds before and after, and one recording for two triggers',
     await w.stop()
     assert.ok(!existsSync(ring), 'nothing left behind')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('a window comes through a pipe; a point that only rings records nothing', { skip: !ffmpeg || process.platform === 'win32', timeout: 40_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bigeye-'))
+  let w: Watch | undefined
+  try {
+    // Stands in for engine/window.py: says its size, then gives raw pictures.
+    const feed = join(dir, 'feed')
+    writeFileSync(feed, `#!/bin/sh\necho '{"width": 320, "height": 180, "fps": 15}' >&2\nexec "${ffmpeg}" -loglevel error -re -f lavfi -i testsrc2=size=320x180:rate=15 -pix_fmt bgra -f rawvideo -\n`)
+    chmodSync(feed, 0o755)
+    const store = new Store(dir)
+    Object.assign(store.data.settings, { pre: 2, post: 2, saveDir: join(dir, 'out'), notify: false })
+    const rings = store.add('只提醒'), films = store.add('录下来')
+    rings.then.record = false
+    let seen = { rings: 0, films: 0 }
+    const started = Date.now(), sec = () => (Date.now() - started) / 1000
+    const engine = { tick: async (_s: string, _t: number, _j: Buffer, points: string[]) => ({ ms: 1, scores: points.map(x => x === '只提醒' ? (sec() > 3 ? 0.9 : 0.1) : (sec() > 7 && sec() < 8.5 ? 0.9 : 0.1)) }), forget() {} }
+    w = new Watch({ kind: 'window', value: 'x/1', title: '窗口' }, { dataDir: dir, store, engine: engine as never, ways: () => ({ ffmpeg: ffmpeg!, python: feed, rtmpPort: 0, pushKey: '' }), log: m => { if (m.startsWith('trigger: 只提醒')) seen.rings++; if (m.startsWith('trigger: 录下来')) seen.films++ } })
+    w.start()
+    await wait(6000)
+    assert.equal(w.state, 'running', w.error)
+    assert.equal(seen.rings, 1)
+    assert.equal(store.data.clips.length, 0, 'ringing alone records nothing')
+    await wait(10_000)
+    assert.equal(seen.films, 1)
+    assert.equal(store.data.clips.length, 1)
+    assert.deepEqual(store.data.clips[0]!.pointIds, [films.id])
+    assert.equal(store.data.clips[0]!.state, 'saved', store.data.clips[0]!.error)
+    await w.stop()
+    await wait(2000)
+    assert.equal(execFileSync('sh', ['-c', `pgrep -f "rawvideo -$" | wc -l`]).toString().trim(), '0', 'the feed ends with it')
+  } finally { await w?.stop(); rmSync(dir, { recursive: true, force: true }) }
 })

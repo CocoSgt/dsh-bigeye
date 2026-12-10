@@ -157,6 +157,15 @@ export class Setup {
     return file
   }
 
+  /** A few more packages, for what not everyone needs. */
+  async extra(packages: string[]): Promise<void> {
+    const mark = join(this.at.env, `.bigeye-${createHash('sha1').update(packages.join()).digest('hex').slice(0, 8)}`)
+    if (existsSync(mark)) return
+    const index = await faster(INDEXES, async i => new URL((await wheels(i)).at(-1)!.url).href)
+    await output(await this.uv(index, { id: 'packages', state: 'run' }), ['pip', 'install', '--python', this.at.python, '--index-url', index, ...packages], { timeout: 180_000 })
+    writeFileSync(mark, '')
+  }
+
   private async download(st: Step, signal: AbortSignal): Promise<void> {
     st.detail = '找最快的下载源'
     const hub = await faster(HUBS, h => `${h}/${REPO}/resolve/${REVISION}/model-00003-of-00003.safetensors`)
