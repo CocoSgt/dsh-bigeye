@@ -1,0 +1,83 @@
+{
+  "name": "dsh-bigeye",
+  "version": "0.1.0",
+  "description": "Watches a camera, live stream, OBS or video file for what you describe and saves the minutes around it. Runs on your own computer. 盯着画面，你说的事一发生就录下前后一段",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CocoSgt/dsh-bigeye.git"
+  },
+  "homepage": "https://github.com/CocoSgt/dsh-bigeye#readme",
+  "bugs": "https://github.com/CocoSgt/dsh-bigeye/issues",
+  "engines": {
+    "dsh": ">=0.2.2-rc.1"
+  },
+  "main": "lib/index.mjs",
+  "exports": {
+    ".": {
+      "default": "./lib/index.mjs"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "icon": "./icon.png",
+  "files": [
+    "lib",
+    "engine/engine.py",
+    "cordis.patch.yml",
+    "icon.png",
+    "locale/*.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE.md"
+  ],
+  "scripts": {
+    "build": "rm -rf lib && tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-transform-types --no-warnings --test test/*.test.ts"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/schemastery": "^3.19.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "~18.3.31",
+    "@types/react-dom": "^18.3.7",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsdown": "^0.22.14",
+    "typescript": "^5.9.2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/schemastery": "*"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "video",
+    "monitor",
+    "live",
+    "obs",
+    "video-search",
+    "llava-onevision"
+  ]
+}

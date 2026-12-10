@@ -1,0 +1,94 @@
+/** What BigEye remembers: settings, what to look for, recordings, scans. One JSON file in its folder. */
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import type { Source } from './source.ts'
+
+/** How easily a point fires: the probability it has to reach. */
+export const LEVELS = { loose: 0.45, normal: 0.6, strict: 0.8 } as const
+export type Level = keyof typeof LEVELS
+
+/** One thing to look for. */
+export interface Point { id: string; text: string; on: boolean; level: Level }
+
+/** A saved recording. */
+export interface Clip {
+  id: string
+  /** When the first trigger came. */
+  at: number
+  /** What triggered: point texts. */
+  names: string[]
+  pointIds: string[]
+  from: number
+  to: number
+  source: string
+  state: 'recording' | 'saving' | 'saved' | 'failed'
+  file?: string
+  error?: string
+}
+
+export interface ScanInfo { id: string; path: string; title: string; duration: number; at: number; uploaded?: boolean }
+
+export interface Settings {
+  /** Seconds kept before and after a trigger. */
+  pre: number
+  post: number
+  saveDir: string
+  notify: boolean
+  modelDir?: string
+  pushKey: string
+}
+
+interface Data { settings: Settings; points: Point[]; clips: Clip[]; scans: ScanInfo[]; recents: Source[] }
+
+export const newId = () => randomBytes(5).toString('hex')
+
+export class Store {
+  readonly data: Data
+  private readonly file: string
+
+  constructor(dir: string) {
+    mkdirSync(dir, { recursive: true })
+    this.file = join(dir, 'bigeye.json')
+    const defaults: Data = {
+      settings: { pre: 60, post: 60, saveDir: join(homedir(), process.platform === 'darwin' ? 'Movies' : 'Videos', 'BigEye'), notify: true, pushKey: `bigeye-${newId().slice(0, 4)}` },
+      points: [], clips: [], scans: [], recents: [],
+    }
+    let saved: Partial<Data> = {}
+    try { saved = JSON.parse(readFileSync(this.file, 'utf8')) } catch {}
+    this.data = { ...defaults, ...saved, settings: { ...defaults.settings, ...saved.settings } }
+    // Being recorded when the app went away: saved if it got that far, else gone.
+    for (const c of this.data.clips) if (c.state === 'recording' || c.state === 'saving') {
+      if (c.file && existsSync(c.file) && statSync(c.file).size) c.state = 'saved'
+      else { c.state = 'failed'; c.error = '录到一半时程序退出了' }
+    }
+    this.save()
+  }
+
+  save(): void {
+    this.data.clips = this.data.clips.slice(0, 500)
+    writeFileSync(this.file + '.new', JSON.stringify(this.data, null, 1))
+    renameSync(this.file + '.new', this.file)
+  }
+
+  get points(): Point[] { return this.data.points.filter(p => p.on) }
+
+  add(text: string): Point {
+    text = text.trim().replace(/[？?。.！!]+$/, '').slice(0, 80)
+    if (!text) throw new Error('写一句要盯的事')
+    const same = this.data.points.find(p => p.text === text)
+    if (same) { same.on = true; this.save(); return same }
+    if (this.data.points.length >= 6) throw new Error('最多盯 6 件事')
+    const p: Point = { id: newId(), text, on: true, level: 'normal' }
+    this.data.points.push(p)
+    this.save()
+    return p
+  }
+
+  remember(s: Source): void {
+    if (s.kind === 'replay') return
+    this.data.recents = [s, ...this.data.recents.filter(r => r.kind !== s.kind || r.value !== s.value)].slice(0, 5)
+    this.save()
+  }
+}

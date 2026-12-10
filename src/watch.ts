@@ -1,0 +1,347 @@
+/**
+ * Watching a live source. One ffmpeg gives two things: the recording, as two-second pieces in a ring (so the
+ * minute before a trigger is already there when it comes), and small pictures, for the page and for the model.
+ */
+import type { ChildProcess } from 'node:child_process'
+import type { ServerResponse } from 'node:http'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Engine } from './engine.ts'
+import { output, places, run, sleep } from './proc.ts'
+import { ffmpeg } from './setup.ts'
+import { lan, notify, open, type Input, type Source, type Ways } from './source.ts'
+import { type Clip, LEVELS, newId, type Store } from './store.ts'
+
+/** A recording goes on while its trigger lasts, up to this; then a new one starts. */
+const LONGEST_MS = 10 * 60_000
+/** Pieces older than the minutes before are dropped, with this much to spare. */
+const SPARE_MS = 20_000
+/** How long scores are kept for the timeline. */
+const HISTORY_MS = 15 * 60_000
+
+export interface Tick { t: number; s: Record<string, number> }
+interface Piece { file: string; from: number; to: number }
+
+export type WatchState = 'opening' | 'waiting' | 'running' | 'retrying' | 'stopped' | 'failed'
+
+/** Where a point stands: whether it is happening, and since when it has not been seen. */
+export class Trigger {
+  on = false
+  private misses = 0
+  /** Feed a score; true when it has just begun. */
+  feed(score: number, level: number): boolean {
+    if (score >= level) {
+      this.misses = 0
+      if (this.on) return false
+      return (this.on = true)
+    }
+    // Two clear misses in a row, so a flicker does not make two events of one.
+    if (this.on && score < level * 0.75 && ++this.misses >= 2) { this.on = false; this.misses = 0 }
+    return false
+  }
+}
+
+export class Watch {
+  readonly id = newId()
+  state: WatchState = 'opening'
+  error?: string
+  startedAt = Date.now()
+  ticks: Tick[] = []
+  /** How long the last look took. */
+  ms = 0
+  pushUrl?: string
+  private ff?: ChildProcess
+  private attempts = 0
+  private ended = false
+  private frame?: { at: number; jpeg: Buffer }
+  private seen = 0
+  private readonly viewers = new Set<ServerResponse>()
+  private readonly triggers = new Map<string, Trigger>()
+  private active?: Clip
+  private clock?: NodeJS.Timeout
+  private readonly ring: string
+  private runNo = 0
+  /** When each run of ffmpeg gave its first picture. */
+  private readonly begun = new Map<number, number>()
+  private finishing = new Set<Promise<void>>()
+
+  constructor(readonly source: Source, private readonly o: {
+    dataDir: string
+    store: Store
+    engine: Engine
+    ways(): Ways
+    log(msg: string): void
+  }) {
+    this.ring = join(places(o.dataDir).ring, this.id)
+  }
+
+  start(): void {
+    mkdirSync(this.ring, { recursive: true })
+    this.clock = setInterval(() => this.every(), 1000)
+    void this.capture()
+    void this.look()
+  }
+
+  async stop(why?: string): Promise<void> {
+    if (this.ended) return
+    this.ended = true
+    this.state = why ? 'failed' : 'stopped'
+    this.error = why
+    const ff = this.ff
+    this.ff = undefined
+    ff?.kill('SIGTERM')
+    if (ff && ff.exitCode === null) await Promise.race([new Promise(r => ff.once('exit', r)), sleep(3000)])
+    for (const v of this.viewers) v.end()
+    if (this.active) this.finish(true)
+    await Promise.allSettled(this.finishing)
+    clearInterval(this.clock)
+    this.o.engine.forget({ session: this.id })
+    rmSync(this.ring, { recursive: true, force: true })
+  }
+
+  // ── Capture ──
+
+  private async capture(): Promise<void> {
+    let input: Input
+    try {
+      input = await open(this.source, this.o.ways(), this.attempts)
+      if (this.ended) return
+      if (input.vod) { await this.stop('这是录好的视频，请拖进来扫读'); return }
+      if (input.title && /^https?:/.test(this.source.title)) this.source.title = input.title
+    } catch (err) { this.again((err as Error).message); return }
+    if (this.source.kind === 'push') {
+      const w = this.o.ways()
+      this.pushUrl = `rtmp://${lan()}:${w.rtmpPort}/live`
+      this.state = 'waiting'
+    }
+    const run1 = ++this.runNo
+    const bin = ffmpeg(this.o.dataDir)
+    const encode = process.platform === 'darwin' ? ['-c:v', 'h264_videotoolbox', '-b:v', '5M', '-pix_fmt', 'yuv420p'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
+    const ff = run(bin, [
+      '-hide_banner', '-loglevel', 'warning', '-nostdin', '-y', ...input.args,
+      '-map', '0:v:0', ...(input.audio ? ['-map', input.audio, '-c:a', 'aac', '-b:a', '128k'] : []),
+      ...(input.copy ? ['-c:v', 'copy'] : [...encode, '-r', '25', '-g', '50']),
+      '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', '-reset_timestamps', '1', join(this.ring, `${String(run1).padStart(4, '0')}-%08d.ts`),
+      '-map', '0:v:0', '-an', '-vf', "fps=6,scale='min(1280,iw)':-2", '-q:v', '5', '-f', 'mjpeg', 'pipe:1',
+    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    this.ff = ff
+    let buf: Buffer = Buffer.alloc(0), tail = ''
+    const begun = Date.now()
+    ff.stdout!.on('data', (b: Buffer) => {
+      buf = buf.length ? Buffer.concat([buf, b]) : b
+      for (;;) {
+        const end = buf.indexOf(Buffer.from([0xff, 0xd9]))
+        if (end < 0) break
+        const start = buf.indexOf(Buffer.from([0xff, 0xd8]))
+        if (start >= 0 && start < end) this.picture(buf.subarray(start, end + 2))
+        buf = buf.subarray(end + 2)
+      }
+    })
+    ff.stderr!.on('data', b => {
+      tail = (tail + b).slice(-3000)
+      // ffmpeg's RTMP listener only warns about a wrong stream key and records it anyway.
+      if (/Unexpected stream/.test(String(b))) ff.kill('SIGKILL')
+    })
+    // A camera that opens but never sends a picture (macOS: not allowed to).
+    const silent = setTimeout(() => {
+      if (this.ff === ff && !this.frame && (this.source.kind === 'camera' || this.source.kind === 'screen')) ff.kill('SIGKILL')
+    }, 12_000)
+    ff.on('exit', code => {
+      clearTimeout(silent)
+      if (this.ff !== ff) return
+      this.ff = undefined
+      if (Date.now() - begun > 30_000) this.attempts = 0
+      if (this.source.kind === 'replay' && code === 0) { void this.stop(); return }
+      this.again(plain(tail, this.source) ?? (code ? `画面断了（${code}）` : '画面断了'))
+    })
+  }
+
+  /** The picture went away: try again, less and less often, until told to stop. */
+  private again(why: string): void {
+    if (this.ended) return
+    this.attempts++
+    this.o.log(`watch: ${why}`)
+    if (this.source.kind === 'push') { this.state = 'waiting'; setTimeout(() => void this.capture(), 500); return }
+    // Never had a picture: say what is wrong instead of trying for ever.
+    if (!this.seen && this.attempts >= 3) { void this.stop(why); return }
+    this.state = this.seen ? 'retrying' : 'opening'
+    this.error = why
+    setTimeout(() => { if (!this.ended) void this.capture() }, Math.min(30_000, 1000 * 2 ** Math.min(this.attempts - 1, 5)))
+  }
+
+  private picture(jpeg: Buffer): void {
+    this.frame = { at: Date.now(), jpeg }
+    this.seen++
+    if (!this.begun.has(this.runNo)) this.begun.set(this.runNo, Date.now())
+    if (this.state !== 'running') { this.state = 'running'; this.error = undefined }
+    for (const v of this.viewers) if (v.writableLength < 2e6) send(v, jpeg)
+  }
+
+  /** Show the picture on a page for as long as it stays. */
+  view(res: ServerResponse): void {
+    res.writeHead(200, { 'content-type': 'multipart/x-mixed-replace; boundary=frame', 'cache-control': 'no-store' })
+    this.viewers.add(res)
+    res.on('close', () => this.viewers.delete(res))
+    if (this.frame) send(res, this.frame.jpeg)
+  }
+
+  // ── Looking ──
+
+  private async look(): Promise<void> {
+    let last = 0
+    while (!this.ended) {
+      const f = this.frame, points = this.o.store.points
+      if (!f || f.at === last || !points.length || Date.now() - f.at > 5000) { await sleep(200); continue }
+      const started = Date.now()
+      last = f.at
+      try {
+        const r = await this.o.engine.tick(this.id, (f.at - this.startedAt) / 1000, f.jpeg, points.map(p => p.text))
+        if (this.ended) return
+        this.ms = Date.now() - started
+        const s: Record<string, number> = {}
+        points.forEach((p, i) => { s[p.id] = r.scores[i]! })
+        this.ticks.push({ t: f.at, s })
+        while (this.ticks.length && f.at - this.ticks[0]!.t > HISTORY_MS) this.ticks.shift()
+        this.judge(f.at, f.jpeg, s)
+      } catch (err) {
+        if (this.ended) return
+        this.o.log(`look: ${(err as Error).message}`)
+        await sleep(3000)
+      }
+      await sleep(Math.max(0, 1000 - (Date.now() - started)))
+    }
+  }
+
+  private judge(t: number, jpeg: Buffer, s: Record<string, number>): void {
+    for (const p of this.o.store.points) {
+      const score = s[p.id]
+      if (score === undefined) continue
+      let tr = this.triggers.get(p.id)
+      if (!tr) this.triggers.set(p.id, (tr = new Trigger()))
+      const began = tr.feed(score, LEVELS[p.level])
+      if (began) this.o.log(`trigger: ${p.text} ${score}`)
+      // Goes on: what is being recorded lasts as long. (Also starts the next one when the longest was reached.)
+      if (tr.on) this.record(t, p.id, p.text, jpeg, began)
+    }
+  }
+
+  /** Is this point happening now? */
+  happening(pointId: string): boolean { return this.triggers.get(pointId)?.on ?? false }
+
+  // ── Recording ──
+
+  private record(t: number, pointId: string, name: string, jpeg: Buffer, began: boolean): void {
+    const { store } = this.o, { pre, post } = store.data.settings
+    if (!this.active) {
+      const before = store.data.clips.find(c => c.source === this.source.title && c.to > t - pre * 1000 && c.at >= this.startedAt)
+      const c: Clip = {
+        id: newId(), at: t, names: [name], pointIds: [pointId], source: this.source.title, state: 'recording',
+        from: Math.max(t - pre * 1000, before ? Math.min(before.to, t) : 0, this.startedAt), to: t + post * 1000,
+      }
+      this.active = c
+      store.data.clips.unshift(c)
+      mkdirSync(places(this.o.dataDir).thumbs, { recursive: true })
+      writeFileSync(join(places(this.o.dataDir).thumbs, `${c.id}.jpg`), jpeg)
+      store.save()
+      if (store.data.settings.notify) notify('BigEye', `${name}（${this.source.title}）`)
+      return
+    }
+    const c = this.active
+    c.to = Math.max(c.to, t + post * 1000)
+    if (began && !c.pointIds.includes(pointId)) {
+      c.pointIds.push(pointId); c.names.push(name)
+      store.save()
+      if (store.data.settings.notify) notify('BigEye', `${name}（${this.source.title}）`)
+    }
+  }
+
+  /** The finished pieces of the ring, oldest first, with the time each covers. */
+  private pieces(): Piece[] {
+    const files = existsSync(this.ring) ? readdirSync(this.ring).filter(f => f.endsWith('.ts')).sort() : []
+    const out: Piece[] = []
+    files.forEach((f, i) => {
+      // The newest is still being written.
+      if (i === files.length - 1 && this.ff) return
+      let at: { mtimeMs: number; size: number }
+      try { at = statSync(join(this.ring, f)) } catch { return }
+      if (!at.size) return
+      // A piece starts where the one before it ended. (They are cut at key frames, so one may last much longer than
+      // two seconds.) The first of a run starts with the first picture; if older ones are gone, two seconds is a guess.
+      const prev = out.at(-1), no = Number(f.split('-')[0]), same = prev && Number(prev.file.split('-')[0]) === no
+      const first = /-0+\.ts$/.test(f) ? this.begun.get(no) : undefined
+      out.push({ file: f, from: same ? prev.to : Math.min(first ?? at.mtimeMs - 2000, at.mtimeMs), to: at.mtimeMs })
+    })
+    return out
+  }
+
+  private every(): void {
+    const now = Date.now(), c = this.active
+    if (c) {
+      if (now - c.at > LONGEST_MS) c.to = Math.min(c.to, now)
+      // A little after the end, so that the piece holding it is complete.
+      if (now > c.to + 4000) this.finish(false)
+    }
+    const keep = Math.min(now - this.o.store.data.settings.pre * 1000, this.active?.from ?? now) - SPARE_MS
+    if (!this.finishing.size) for (const p of this.pieces()) if (p.to < keep) rmSync(join(this.ring, p.file), { force: true })
+  }
+
+  private finish(early: boolean): void {
+    const c = this.active
+    if (!c) return
+    this.active = undefined
+    if (early) c.to = Math.min(c.to, Date.now())
+    c.state = 'saving'
+    const job = this.write(c).catch(err => { c.state = 'failed'; c.error = (err as Error).message; this.o.log(`clip: ${c.error}`) }).finally(() => { this.finishing.delete(job); this.o.store.save() })
+    this.finishing.add(job)
+  }
+
+  private async write(c: Clip): Promise<void> {
+    const use = this.pieces().filter(p => p.to > c.from && p.from < c.to)
+    if (!use.length) throw new Error('没有录到画面')
+    const list = join(this.ring, `${c.id}.txt`)
+    writeFileSync(list, use.map(p => `file '${p.file}'`).join('\n'))
+    const { saveDir } = this.o.store.data.settings
+    mkdirSync(saveDir, { recursive: true })
+    const file = (c.file = free(join(saveDir, `${stamp(c.at)} ${safe(c.names.join('、'))}`)))
+    this.o.store.save()
+    await output(ffmpeg(this.o.dataDir), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', file], { timeout: 120_000 })
+    c.from = use[0]!.from; c.to = use.at(-1)!.to
+    c.state = 'saved'
+    this.o.log(`clip: ${file}`)
+  }
+
+  summary() {
+    return {
+      id: this.id, source: this.source, state: this.state, error: this.error, startedAt: this.startedAt, ms: this.ms, pushUrl: this.pushUrl,
+      recording: !!this.active, happening: this.o.store.points.filter(p => this.happening(p.id)).map(p => p.id),
+    }
+  }
+}
+
+function send(res: ServerResponse, jpeg: Buffer): void {
+  res.write(`--frame\r\ncontent-type: image/jpeg\r\ncontent-length: ${jpeg.length}\r\n\r\n`)
+  res.write(jpeg)
+  res.write('\r\n')
+}
+
+const two = (n: number) => String(n).padStart(2, '0')
+export function stamp(t: number): string {
+  const d = new Date(t)
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())}`
+}
+export const safe = (s: string) => s.replace(/[\\/:*?"<>|\n]+/g, ' ').slice(0, 60).trim()
+/** The path with .mp4, numbered when there is one already. */
+export function free(base: string): string {
+  for (let i = 1; ; i++) { const f = `${base}${i > 1 ? ` (${i})` : ''}.mp4`; if (!existsSync(f)) return f }
+}
+
+/** What went wrong, in words. */
+function plain(err: string, s: Source): string | undefined {
+  if (s.kind === 'camera' && /not authorized|Input\/output error|Cannot open|Failed to create AV capture|SIGKILL|^$/i.test(err)) return '摄像头打不开：看看是不是没给权限，或者正被别的软件用着'
+  if (s.kind === 'screen' && /not authorized|Input\/output error|Configuration of video device failed|^$/i.test(err)) return '录不到屏幕：到系统设置里允许屏幕录制'
+  if (/Address already in use/i.test(err)) return '推流端口被占用了'
+  if (/401|403|Unauthorized|Forbidden/i.test(err)) return '对方不让看：账号密码不对，或地址过期了'
+  if (/404|Not Found/i.test(err)) return '地址不对，没有这路画面'
+  if (/timed? ?out|refused|unreachable|No route|resolve/i.test(err)) return '连不上这个地址'
+  return undefined
+}

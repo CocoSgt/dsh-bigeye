@@ -1,0 +1,37 @@
+# Publish dsh-bigeye to npm when a version tag (v0.1.1, …) is pushed.
+# npm trusts this workflow through Trusted Publishing (OIDC): no npm token, no login, no one-time password.
+# Set up once on npmjs.com: dsh-bigeye → Settings → Trusted Publisher → GitHub Actions,
+# owner CocoSgt, repository dsh-bigeye, workflow publish.yml.
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write # npm Trusted Publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      # No registry-url here: with it, setup-node writes an .npmrc holding a placeholder token, which npm
+      # then sends instead of using Trusted Publishing (and gets a 404).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Trusted Publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - name: The tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: pnpm run typecheck
+      - run: pnpm run build
+      - run: pnpm run test
+      - run: npm publish
