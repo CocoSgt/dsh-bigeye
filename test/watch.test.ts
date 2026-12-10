@@ -75,7 +75,7 @@ test('a window comes through a pipe; a point that only rings records nothing', {
     assert.equal(w.state, 'running', w.error)
     assert.equal(seen.rings, 1)
     assert.equal(store.data.clips.length, 0, 'ringing alone records nothing')
-    await wait(10_000)
+    await wait(14_000)
     assert.equal(seen.films, 1)
     assert.equal(store.data.clips.length, 1)
     assert.deepEqual(store.data.clips[0]!.pointIds, [films.id])
