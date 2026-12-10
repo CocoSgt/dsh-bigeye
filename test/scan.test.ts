@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hits, nextLook, strides } from '../src/scan.ts'
-import { Trigger, safe, stamp } from '../src/watch.ts'
+import { Trigger, safe, stamp, until } from '../src/watch.ts'
 
 /** Read a pretend film in which the thing happens at `yes`, the way Scan does. Seconds in the order looked at. */
 function read(duration: number, yes: (t: number) => boolean) {
@@ -63,4 +63,13 @@ test('a trigger fires once while it lasts, and again after it has clearly ended'
 test('file names are safe', () => {
   assert.equal(safe('有人/进门:"快"?'), '有人 进门 快')
   assert.match(stamp(0), /^\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d$/)
+})
+
+test('a recording goes on while its trigger lasts, up to ten minutes, and always gets all of its after', () => {
+  const min = 60_000
+  assert.equal(until(0, 0, 1 * min), 1 * min)
+  assert.equal(until(0, 3 * min, 1 * min), 4 * min)
+  assert.equal(until(0, 30 * min, 1 * min), 10 * min)
+  assert.equal(until(0, 0, 60 * min), 60 * min)
+  assert.equal(until(0, 5 * min, 60 * min), 60 * min)
 })

@@ -15,7 +15,7 @@ In DSH, open **Plugins → Install third-party plugin** and enter `dsh-bigeye`. 
 ## Use
 
 1. Click **BigEye** in the sidebar, then the one button there (一键准备). Nothing has to be installed beforehand: it fetches its own Python, packages, ffmpeg and the model, about 12 GB, once. A copy of the model you already have is used as it is.
-2. **Live**: a camera, the screen, a stream pushed from OBS, or the address of a live room or RTSP camera. Write what to look for, such as “someone walks up to the door”. Each time it happens, 1 minute before and after is saved to `Movies/BigEye` (0 seconds to 10 minutes, top right).
+2. **Live**: a camera, the screen, a stream pushed from OBS, or the address of a live room or RTSP camera. Write what to look for, such as “someone walks up to the door”. Each time it happens, 1 minute before and after is saved to `Movies/BigEye` (0 seconds to 1 hour, top right).
 3. **Files**: drop a video in. It looks through roughly, then closely, listing what it finds as it goes. Click one to jump there; ↑ ↓ for the next, space to play.
 
 Each thing to look for can be set to sensitive, normal or strict, and the list changes at once. Describe what can be **seen**: “someone in red” works better than “someone suspicious”.

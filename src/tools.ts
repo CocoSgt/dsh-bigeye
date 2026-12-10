@@ -25,7 +25,7 @@ export function tools(v: Service): Tool[] {
   }
   return [
     { name: 'bigeye_status', title: '看 BigEye', kind: 'read', description: 'BigEye 现在的情况：在盯什么、正在看哪一路画面、录到了哪些、视频扫读找到了哪些片段（起止时间、把握）。', parameters: obj({}), execute: async () => status() },
-    { name: 'bigeye_watch', title: '开始监看', kind: 'edit', description: '开始盯一路实时画面，要盯的事一发生就自动录下前后一段存成视频。source：camera 摄像头、screen 屏幕、push 等 OBS 推流、url 网络地址（直播间网页、RTSP 摄像头、m3u8/flv）。', parameters: obj({ source: { type: 'string', enum: ['camera', 'screen', 'push', 'url'] }, url: str('source 为 url 时的地址'), points: POINTS, before: { type: 'number', description: '录触发前多少秒' }, after: { type: 'number', description: '录触发后多少秒' } }, ['source']), async execute(a) {
+    { name: 'bigeye_watch', title: '开始监看', kind: 'edit', description: '开始盯一路实时画面，要盯的事一发生就自动录下前后一段存成视频。source：camera 摄像头、screen 屏幕、push 等 OBS 推流、url 网络地址（直播间网页、RTSP 摄像头、m3u8/flv）。', parameters: obj({ source: { type: 'string', enum: ['camera', 'screen', 'push', 'url'] }, url: str('source 为 url 时的地址'), points: POINTS, before: { type: 'number', description: '录触发前多少秒，最多 3600' }, after: { type: 'number', description: '录触发后多少秒，最多 3600' } }, ['source']), async execute(a) {
       add(a.points)
       v.settings({ pre: a.before, post: a.after })
       let s: Source = { kind: a.source, value: a.url ?? '', title: a.url ?? 'OBS 推流' }

@@ -147,7 +147,7 @@ export class Service {
 
   settings(a: Record<string, unknown>) {
     const s = this.store.data.settings
-    const sec = (v: unknown, old: number) => Number.isFinite(Number(v)) && v !== undefined ? Math.min(1800, Math.max(0, Math.round(Number(v)))) : old
+    const sec = (v: unknown, old: number) => Number.isFinite(Number(v)) && v !== undefined ? Math.min(3600, Math.max(0, Math.round(Number(v)))) : old
     s.pre = sec(a.pre, s.pre); s.post = sec(a.post, s.post)
     if (typeof a.notify === 'boolean') s.notify = a.notify
     if (typeof a.saveDir === 'string' && a.saveDir.trim()) { const d = tilde(a.saveDir.trim()); mkdirSync(d, { recursive: true }); s.saveDir = d }

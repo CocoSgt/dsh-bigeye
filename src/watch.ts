@@ -14,6 +14,8 @@ import { type Clip, LEVELS, newId, type Store } from './store.ts'
 
 /** A recording goes on while its trigger lasts, up to this; then a new one starts. */
 const LONGEST_MS = 10 * 60_000
+/** When a recording begun at `at` ends, with its trigger last seen at `t`. One sighting is always followed by all of `post`. */
+export const until = (at: number, t: number, post: number) => Math.min(t + post, at + Math.max(LONGEST_MS, post))
 /** Pieces older than the minutes before are dropped, with this much to spare. */
 const SPARE_MS = 20_000
 /** How long scores are kept for the timeline. */
@@ -247,7 +249,7 @@ export class Watch {
       return
     }
     const c = this.active
-    c.to = Math.max(c.to, t + post * 1000)
+    c.to = Math.max(c.to, until(c.at, t, post * 1000))
     if (began && !c.pointIds.includes(pointId)) {
       c.pointIds.push(pointId); c.names.push(name)
       store.save()
@@ -277,7 +279,6 @@ export class Watch {
   private every(): void {
     const now = Date.now(), c = this.active
     if (c) {
-      if (now - c.at > LONGEST_MS) c.to = Math.min(c.to, now)
       // A little after the end, so that the piece holding it is complete.
       if (now > c.to + 4000) this.finish(false)
     }
@@ -304,7 +305,7 @@ export class Watch {
     mkdirSync(saveDir, { recursive: true })
     const file = (c.file = free(join(saveDir, `${stamp(c.at)} ${safe(c.names.join('、'))}`)))
     this.o.store.save()
-    await output(ffmpeg(this.o.dataDir), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', file], { timeout: 120_000 })
+    await output(ffmpeg(this.o.dataDir), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', file], { timeout: 15 * 60_000 })
     c.from = use[0]!.from; c.to = use.at(-1)!.to
     c.state = 'saved'
     this.o.log(`clip: ${file}`)
