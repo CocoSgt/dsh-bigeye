@@ -29,7 +29,11 @@ SYSTEM = ("com.apple.dock", "com.apple.WindowManager", "com.apple.controlcenter"
 def wait(start, seconds=10):
     """Run something that answers through a completion handler."""
     got, done = [], threading.Event()
-    start(lambda *a: (got.extend(a), done.set()))
+    def then(*a):  # what it returns is not for anybody: it has to be nothing
+        got.extend(a)
+        done.set()
+
+    start(then)
     if not done.wait(seconds):
         raise SystemExit("the system did not answer")
     return got
@@ -131,6 +135,10 @@ def stream(wanted):
 
 
 if __name__ == "__main__":
+    from AppKit import NSApplication, NSApplicationActivationPolicyProhibited
+
+    # Pictures of windows need the window server, which a bare program is not yet talking to. (Nothing in the Dock.)
+    NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyProhibited)
     what, rest = sys.argv[1], sys.argv[2:]
     allowed = bool(Quartz.CGPreflightScreenCaptureAccess())
     if what == "list":
