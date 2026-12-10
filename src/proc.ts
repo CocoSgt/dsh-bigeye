@@ -13,6 +13,7 @@ export const places = (dataDir: string) => ({
   bin: join(dataDir, 'bin'),
   model: join(dataDir, 'model'),
   ring: join(dataDir, 'ring'),
+  watch: join(dataDir, 'watch'),
   uploads: join(dataDir, 'uploads'),
   scans: join(dataDir, 'scans'),
   thumbs: join(dataDir, 'thumbs'),

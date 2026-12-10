@@ -76,9 +76,12 @@ const DIRECT = /^(rtsps?|rtmps?|srt|udp|tcp|rtp):\/\/|\.(m3u8|flv|ts|mjpe?g)(\?|
 export interface Ways { ffmpeg: string; python: string; rtmpPort: number; pushKey: string }
 
 /** How to open a source now (a live page's address is looked up afresh each time: they expire). */
-export async function open(s: Source, w: Ways, attempt = 0): Promise<Input> {
+export async function open(s: Source, w: Ways, attempt = 0, seen: (window: WindowState) => void = () => {}): Promise<Input> {
+  if (s.kind === 'window') return pipe(['stream', s.value], w, seen)
+  // The screen without this app's own windows (else a page that shows the screen shows itself, and itself in that).
+  const screen = process.platform === 'darwin' && s.kind === 'screen' && attempt < 2 && /(\d+)$/.exec(s.value)
+  if (screen) try { return await pipe(['screen', screen[1]!], w, seen) } catch (err) { if (/屏幕录制/.test((err as Error).message)) throw err }
   if (s.kind === 'camera' || s.kind === 'screen') return { args: device(s, attempt), copy: false }
-  if (s.kind === 'window') return window(s, w)
   if (s.kind === 'push') return { args: [...QUEUE, '-listen', '1', '-i', `rtmp://0.0.0.0:${w.rtmpPort}/live/${w.pushKey}`], audio: '0:a:0?', copy: true }
   if (s.kind === 'replay') return { args: ['-re', '-i', s.value], audio: '0:a:0?', copy: await h264(w.ffmpeg, ['-i', s.value]) }
   const url = s.value
@@ -103,7 +106,9 @@ function device(s: Source, attempt: number): string[] {
 
 // ── One app's window (macOS) ──
 
-export interface Window { id: string; app: string; title: string; width: number; height: number }
+export interface Window { id: string; app: string; title: string; width: number; height: number; minimised?: boolean }
+/** Whether the watched window can be seen; tucked: out of the person's way, at the edge of the screen. */
+export type WindowState = 'shown' | 'tucked' | 'hidden'
 const SCRIPT = fileURLToPath(new URL('../engine/window.py', import.meta.url))
 /** What it takes to see one window, and to click: a few MB, fetched when first needed. */
 export const MAC_PACKAGES = ['pyobjc-framework-ScreenCaptureKit', 'pyobjc-framework-Quartz', 'pyobjc-framework-CoreMedia', 'pyobjc-framework-Vision', 'pyobjc-framework-ApplicationServices']
@@ -114,13 +119,22 @@ export async function windows(python: string): Promise<{ allowed: boolean; windo
 }
 export const windowThumb = (python: string, id: string, file: string) => output(python, [SCRIPT, 'thumb', id, file], { timeout: 15_000 })
 
-async function window(s: Source, w: Ways): Promise<Input> {
-  const feed = run(w.python, ['-u', SCRIPT, 'stream', s.value], { stdio: ['ignore', 'pipe', 'pipe'] })
+/** May windows be moved? (A minimised one has no picture: it is put at the edge of the screen instead.) Asks, the first time. */
+export const mayMove = async (python: string) => (JSON.parse(await output(python, [SCRIPT, 'allow'], { timeout: 15_000 })) as { allowed: boolean }).allowed
+
+async function pipe(what: string[], w: Ways, seen: (state: WindowState) => void): Promise<Input> {
+  const feed = run(w.python, ['-u', SCRIPT, ...what], { stdio: ['ignore', 'pipe', 'pipe'] })
   const size = await new Promise<{ width: number; height: number; fps: number }>((ok, no) => {
-    let err = ''
-    const timer = setTimeout(() => { feed.kill('SIGKILL'); no(new Error('录不到这个窗口')) }, 20_000)
-    feed.stderr!.on('data', b => { err += b; const m = /^\{.*\}$/m.exec(err); if (m) { clearTimeout(timer); ok(JSON.parse(m[0])) } })
-    feed.on('exit', code => { clearTimeout(timer); no(new Error(code === 3 ? '窗口关了，打开它就接着盯' : code === 4 ? '录不到屏幕：到系统设置里允许屏幕录制' : err.trim().split('\n').at(-1) || '录不到这个窗口')) })
+    let err = '', rest = ''
+    const timer = setTimeout(() => { feed.kill('SIGKILL'); no(new Error('录不到这个画面')) }, 20_000)
+    feed.stderr!.on('data', b => {
+      err = (err + b).slice(-2000); rest += b
+      const lines = rest.split('\n')
+      rest = lines.pop()!
+      for (const l of lines) if (l.startsWith('{')) try { const j = JSON.parse(l); if (j.width) { clearTimeout(timer); ok(j) } else if (j.window) seen(j.window) } catch {}
+    })
+    feed.on('error', e => { clearTimeout(timer); no(e) })
+    feed.on('exit', code => { clearTimeout(timer); no(new Error(code === 3 ? '窗口关了，打开它就接着盯' : code === 4 ? '录不到屏幕：到系统设置里允许屏幕录制' : err.trim().split('\n').at(-1) || '录不到这个画面')) })
   })
   return { args: [...QUEUE, '-f', 'rawvideo', '-pixel_format', 'bgra', '-video_size', `${size.width}x${size.height}`, '-framerate', String(size.fps), '-i', 'pipe:0'], copy: false, feed }
 }

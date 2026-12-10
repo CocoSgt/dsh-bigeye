@@ -70,8 +70,13 @@ export function apply(ctx: Context, config: Config): void {
   const actions: Record<string, (b: any) => unknown> = {
     'setup': () => v.setup.begin(),
     'setup/cancel': () => v.setup.cancel(),
-    'start': b => v.start(b),
+    'start': b => v.start({ kind: b.kind, value: b.value, title: b.title }),
     'stop': () => v.stop(),
+    'pause': () => v.pause(),
+    'resume': () => v.resume(),
+    'again': () => v.again(),
+    'close': () => v.close(),
+    'window': () => v.keepWindow(),
     'points': b => v.points(b),
     'settings': b => v.settings(b),
     'scan/open': b => b.id ? (v.openScan(b.id), { scan: true }) : v.openFile(String(b.path ?? '')),
@@ -99,7 +104,8 @@ export function apply(ctx: Context, config: Config): void {
         if (route === 'devices') return send(res, 200, { devices: await v.devices() })
         if (route === 'windows') return send(res, 200, await v.windows())
         if (route === 'windows/thumb') return sendFile(req, res, await v.windowThumb(q.get('id') ?? ''))
-        if (route === 'live') { if (!v.watch) { res.writeHead(404); res.end(); return } return v.watch.view(res) }
+        if (route === 'live') { if (!v.watch || v.watch.over) { res.writeHead(404); res.end(); return } return v.watch.view(res) }
+        if (route === 'watch/frame') { const w = v.watch; return sendFile(req, res, w && w.id === q.get('id') ? w.shot(Number(q.get('t')) || 0) : undefined) }
         if (route === 'clip') return sendFile(req, res, v.clip(q.get('id') ?? '')?.file)
         if (route === 'clip/thumb') return sendFile(req, res, join(places(config.dataDir).thumbs, `${basename(q.get('id') ?? '')}.jpg`))
         if (route === 'film') { const s = v.scan; return sendFile(req, res, s?.info.id === q.get('id') ? (s!.proxy.file ?? s!.info.path) : undefined) }

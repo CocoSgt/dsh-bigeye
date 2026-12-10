@@ -13,7 +13,7 @@ export type Level = keyof typeof LEVELS
 export interface Then { record: boolean; sound: Sound | ''; say: boolean }
 const THEN: Then = { record: true, sound: '', say: false }
 
-/** One thing to look for. */
+/** One thing to look for. It belongs to the picture, or the film, it was written for. */
 export interface Point { id: string; text: string; on: boolean; level: Level; then: Then }
 
 /** A step of an action. A click without `at` goes to the middle of what the action is about. */
@@ -36,6 +36,8 @@ export interface Action {
   target?: string
   quick?: boolean
   pointId?: string
+  /** Where it belongs: an app, a screen (see `home`). */
+  where?: string
   steps: Step[]
   /** What should be seen afterwards if it worked. */
   check?: string
@@ -56,12 +58,14 @@ export interface Clip {
   from: number
   to: number
   source: string
+  /** The watch it was recorded in. */
+  watch?: string
   state: 'recording' | 'saving' | 'saved' | 'failed'
   file?: string
   error?: string
 }
 
-export interface ScanInfo { id: string; path: string; title: string; duration: number; at: number; uploaded?: boolean }
+export interface ScanInfo { id: string; path: string; title: string; duration: number; at: number; uploaded?: boolean; points: Point[] }
 
 export interface Settings {
   /** Seconds kept before and after a trigger. */
@@ -78,7 +82,7 @@ export interface Settings {
   pushKey: string
 }
 
-interface Data { settings: Settings; points: Point[]; actions: Action[]; clips: Clip[]; scans: ScanInfo[]; recents: Source[] }
+interface Data { settings: Settings; actions: Action[]; clips: Clip[]; scans: ScanInfo[]; recents: Source[] }
 
 export const newId = () => randomBytes(5).toString('hex')
 
@@ -91,12 +95,19 @@ export class Store {
     this.file = join(dir, 'bigeye.json')
     const defaults: Data = {
       settings: { pre: 60, post: 60, saveDir: join(homedir(), process.platform === 'darwin' ? 'Movies' : 'Videos', 'BigEye'), notify: true, hands: false, codes: 'off', codeSites: [], pushKey: `bigeye-${newId().slice(0, 4)}` },
-      points: [], actions: [], clips: [], scans: [], recents: [],
+      actions: [], clips: [], scans: [], recents: [],
     }
-    let saved: Partial<Data> = {}
+    let saved: Partial<Data> & { points?: Point[] } = {}
     try { saved = JSON.parse(readFileSync(this.file, 'utf8')) } catch {}
-    this.data = { ...defaults, ...saved, settings: { ...defaults.settings, ...saved.settings } }
-    for (const p of this.data.points) p.then = { ...THEN, ...p.then }
+    const { points: shared = [], ...rest } = saved
+    this.data = { ...defaults, ...rest, settings: { ...defaults.settings, ...saved.settings } }
+    // Points used to be the same for everything: a film keeps those it was read for.
+    for (const s of this.data.scans) if (!s.points) {
+      let known: string[] = []
+      try { known = Object.keys(JSON.parse(readFileSync(join(dir, 'scans', `${s.id}.json`), 'utf8'))) } catch {}
+      s.points = shared.filter(p => known.includes(p.id))
+    }
+    for (const s of this.data.scans) for (const p of s.points) p.then = { ...THEN, ...p.then }
     // Being recorded when the app went away: saved if it got that far, else gone.
     for (const c of this.data.clips) if (c.state === 'recording' || c.state === 'saving') {
       if (c.file && existsSync(c.file) && statSync(c.file).size) c.state = 'saved'
@@ -111,23 +122,24 @@ export class Store {
     renameSync(this.file + '.new', this.file)
   }
 
-  get points(): Point[] { return this.data.points.filter(p => p.on) }
-
-  add(text: string): Point {
-    text = text.trim().replace(/[？?。.！!]+$/, '').slice(0, 80)
-    if (!text) throw new Error('写一句要盯的事')
-    const same = this.data.points.find(p => p.text === text)
-    if (same) { same.on = true; this.save(); return same }
-    if (this.data.points.length >= 6) throw new Error('最多盯 6 件事')
-    const p: Point = { id: newId(), text, on: true, level: 'normal', then: { ...THEN } }
-    this.data.points.push(p)
-    this.save()
-    return p
-  }
-
   remember(s: Source): void {
     if (s.kind === 'replay') return
     this.data.recents = [s, ...this.data.recents.filter(r => r.kind !== s.kind || r.value !== s.value)].slice(0, 5)
     this.save()
   }
+}
+
+/** Those that are looked for now. */
+export const active = (points: Point[]) => points.filter(p => p.on)
+
+/** Write one more thing to look for into a list. */
+export function addPoint(points: Point[], text: string): Point {
+  text = text.trim().replace(/[？?。.！!]+$/, '').slice(0, 80)
+  if (!text) throw new Error('写一句要盯的事')
+  const same = points.find(p => p.text === text)
+  if (same) { same.on = true; return same }
+  if (points.length >= 6) throw new Error('最多盯 6 件事')
+  const p: Point = { id: newId(), text, on: true, level: 'normal', then: { ...THEN } }
+  points.push(p)
+  return p
 }

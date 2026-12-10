@@ -9,7 +9,7 @@ import { basename, join } from 'node:path'
 import type { Engine } from './engine.ts'
 import { output, places } from './proc.ts'
 import { ffmpeg } from './setup.ts'
-import { type Level, LEVELS, newId, type Point, type ScanInfo, type Store } from './store.ts'
+import { active, type Level, LEVELS, newId, type Point, type ScanInfo, type Store } from './store.ts'
 import { free, safe } from './watch.ts'
 
 /** How many looks the first pass may take. */
@@ -81,6 +81,9 @@ export class Scan {
     if (existsSync(f)) this.proxy = { state: 'ready', pct: 100, file: f }
   }
 
+  /** What is looked for in this film. */
+  get points(): Point[] { return this.info.points }
+
   private get file() { return join(places(this.o.dataDir).scans, `${this.info.id}.json`) }
   private of(id: string): Scores {
     let s = this.scores.get(id)
@@ -109,7 +112,7 @@ export class Scan {
       let since = Date.now()
       for (;;) {
         if (this.stopped) { this.state = 'paused'; break }
-        const points = this.o.store.points
+        const points = active(this.points)
         const missing = (t: number) => points.filter(p => !this.of(p.id).has(t))
         const t = points.length ? nextLook(this.info.duration, points.map(p => ({ scores: this.of(p.id), level: this.level(p) })), t => !missing(t).length) : undefined
         if (t === undefined) { this.state = 'done'; break }
@@ -134,7 +137,7 @@ export class Scan {
 
   /** How far: of the first pass (then something is known about all of it), and of the whole reading. */
   progress(): { first: number; all: number } {
-    const points = this.o.store.points, d = this.info.duration
+    const points = active(this.points), d = this.info.duration
     if (!points.length || !d) return { first: 0, all: 0 }
     const { first, last } = strides(d)
     const share = (gap: number) => {
@@ -146,12 +149,12 @@ export class Scan {
     return { first: share(first), all: share(last) }
   }
 
-  hits(points: Point[] = this.o.store.points): Hit[] {
+  hits(points: Point[] = active(this.points)): Hit[] {
     return points.flatMap(p => hits(p.id, this.scores.get(p.id) ?? new Map(), this.level(p), this.info.duration)).sort((a, b) => a.from - b.from)
   }
 
   summary() {
-    const points = this.o.store.points
+    const points = active(this.points)
     return {
       ...this.info, state: this.state, error: this.error, size: this.size, progress: this.progress(), hits: this.hits(),
       proxy: { state: this.proxy.state, pct: this.proxy.pct },
@@ -168,9 +171,9 @@ export class Scan {
     return file
   }
 
-  /** Cut a stretch out, with the minutes around it, into the recordings folder. */
-  async cut(from: number, to: number, name: string): Promise<string> {
-    const { pre, post, saveDir } = this.o.store.data.settings
+  /** Cut a stretch out, with a little around it, into the recordings folder. */
+  async cut(from: number, to: number, name: string, around: { pre?: number; post?: number } = {}): Promise<string> {
+    const { saveDir } = this.o.store.data.settings, { pre = 2, post = 2 } = around
     const a = Math.max(0, from - pre), b = Math.min(this.info.duration, to + post)
     mkdirSync(saveDir, { recursive: true })
     const m = Math.floor(from / 60), s = Math.floor(from % 60)
@@ -206,4 +209,4 @@ export async function poster(dataDir: string, info: ScanInfo): Promise<string> {
   return file
 }
 
-export const scanInfo = (path: string, title?: string, uploaded = false): ScanInfo => ({ id: newId(), path, title: title ?? basename(path), duration: 0, at: Date.now(), ...(uploaded ? { uploaded } : {}) })
+export const scanInfo = (path: string, title?: string, uploaded = false): ScanInfo => ({ id: newId(), path, title: title ?? basename(path), duration: 0, at: Date.now(), points: [], ...(uploaded ? { uploaded } : {}) })

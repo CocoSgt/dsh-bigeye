@@ -52,24 +52,24 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Actions, Codes, inWords, overlap, place, steps } from '../src/act.ts'
-import { Store } from '../src/store.ts'
+import { type Point, Store } from '../src/store.ts'
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
-async function bench(f: (x: { store: Store; actions: Actions; asked: any[]; world: { box?: [number, number, number, number]; hand: any; source: any; sees: number } }) => Promise<void>): Promise<void> {
+async function bench(f: (x: { store: Store; actions: Actions; asked: any[]; points: Point[]; world: { box?: [number, number, number, number]; hand: any; source: any; sees: number } }) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'bigeye-'))
   try {
-    const store = new Store(dir), asked: any[] = []
+    const store = new Store(dir), asked: any[] = [], points: Point[] = []
     Object.assign(store.data.settings, { hands: true, notify: false })
     const world = { box: BOX as any, hand: { ok: true }, source: { kind: 'window', value: 'com.game/7', title: '游戏' }, sees: 0.9 }
-    const actions = new Actions({ store, log: () => {}, open: w => asked.push({ open: w }), hand: { ask: async q => { asked.push(q); return world.hand } }, sight: { source: () => world.source, picture: () => Buffer.from([1]), find: async () => world.box, sees: async () => world.sees } })
-    await f({ store, actions, asked, world })
+    const actions = new Actions({ store, log: () => {}, open: w => asked.push({ open: w }), hand: { ask: async q => { asked.push(q); return world.hand } }, sight: { source: () => world.source, points: () => points, picture: () => Buffer.from([1]), find: async () => world.box, sees: async () => world.sees } })
+    await f({ store, actions, asked, points, world })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 const FISH = { name: '收竿', when: '鱼漂抖动', target: '鱼漂', steps: [{ do: 'click', button: 'right' }] }
 
-test('when the float dips it is right-clicked where it is', () => bench(async ({ store, actions, asked }) => {
+test('when the float dips it is right-clicked where it is', () => bench(async ({ actions, asked, points }) => {
   const a = actions.add({ ...FISH, quick: true })
-  assert.equal(store.data.points.length, 0, 'the quick eye needs no point')
+  assert.equal(points.length, 0, 'the quick eye needs no point')
   const frames = film(14, 8)
   actions.feed(frames[0]!)
   await wait(20)
@@ -81,11 +81,11 @@ test('when the float dips it is right-clicked where it is', () => bench(async ({
   assert.equal(a.runs, 1)
 }))
 
-test('seen by the model: the thing is looked for, then clicked; it has worked, so it is remembered', () => bench(async ({ store, actions, asked }) => {
+test('seen by the model: the thing is looked for, then clicked; it has worked, so it is remembered', () => bench(async ({ store, actions, asked, points }) => {
   const a = actions.add({ ...FISH, check: '鱼漂不见了' })
-  assert.equal(store.data.points[0]!.text, '鱼漂抖动')
-  assert.equal(store.data.points[0]!.then.record, false, 'only for the action, so nothing is recorded')
-  actions.seen(store.data.points[0]!.id)
+  assert.equal(points[0]!.text, '鱼漂抖动')
+  assert.equal(points[0]!.then.record, false, 'only for the action, so nothing is recorded')
+  actions.seen(points[0]!.id)
   await wait(20)
   assert.equal(asked.length, 1)
   assert.equal(a.kept, false)
@@ -93,7 +93,7 @@ test('seen by the model: the thing is looked for, then clicked; it has worked, s
   assert.equal(a.kept, true)
   assert.equal(new Store((store as any).file.replace(/\/[^/]*$/, '')).data.actions[0]!.kept, true, 'and still is after a restart')
   actions.remove(a.id)
-  assert.equal(store.data.points.length, 0)
+  assert.equal(points.length, 0)
 }))
 
 test('nothing is touched unless the person allowed it, and it stops when it keeps failing', () => bench(async ({ store, actions, asked, world }) => {
@@ -137,4 +137,24 @@ test('a code is copied once, and filled in only where that was asked for', () =>
   ;(codes as any).last = undefined
   await codes.look()
   assert.deepEqual(asked.at(-1), { op: 'fill', text: '482913', sites: ['a.com'] })
+}))
+
+test('an action belongs to the app it was made for, and comes along when that is watched again', () => bench(async ({ actions, asked, points, world }) => {
+  const a = actions.add(FISH)
+  assert.equal(a.where, 'window:com.game')
+  // Another picture: nothing is brought, nothing is done.
+  world.source = { kind: 'window', value: 'com.chat/3', title: '聊天' }
+  const other: Point[] = []
+  actions.bring(other)
+  assert.equal(other.length, 0)
+  actions.seen(a.pointId!); await wait(20)
+  assert.equal(asked.length, 0)
+  // The game again, in another window.
+  world.source = { kind: 'window', value: 'com.game/91', title: '游戏' }
+  const again: Point[] = []
+  actions.bring(again)
+  assert.deepEqual(again.map(p => [p.text, p.then.record]), [['鱼漂抖动', false]])
+  actions.seen(again[0]!.id); await wait(20)
+  assert.equal(asked.length, 1)
+  assert.equal(points.length, 1)
 }))

@@ -10,7 +10,7 @@ import { codeIn } from './code.ts'
 import { run, sleep } from './proc.ts'
 import { type Box, QuickEye } from './quick.ts'
 import { notify, type Source } from './source.ts'
-import { type Action, newId, type Step, type Store } from './store.ts'
+import { type Action, addPoint, newId, type Point, type Step, type Store } from './store.ts'
 
 const SCRIPT = fileURLToPath(new URL('../engine/hand.py', import.meta.url))
 
@@ -60,6 +60,9 @@ export function place(s: Source | undefined): { window: string } | { screen: num
   return m ? { screen: Number(m[1]) } : undefined
 }
 
+/** What a source is, apart from which window or which day: an app, a screen, a camera. */
+export const home = (s: Source | undefined) => s && (s.kind === 'window' ? `window:${s.value.replace(/\/[^/]*$/, '')}` : `${s.kind}:${s.value}`)
+
 /** Steps as they came from outside, checked. */
 export function steps(list: unknown): Step[] {
   if (!Array.isArray(list) || !list.length || list.length > 20) throw new Error('要有 1 到 20 步')
@@ -84,6 +87,8 @@ const PER_MINUTE = 40
 
 export interface Sight {
   source(): Source | undefined
+  /** What is looked for in the picture that is watched now. */
+  points(): Point[] | undefined
   /** The newest picture. */
   picture(): Buffer | undefined
   /** Where a thing is in it, if it is there. */
@@ -104,7 +109,16 @@ export class Actions {
   constructor(private readonly o: { store: Store; hand: Pick<Hand, 'ask'>; sight: Sight; log(m: string): void; open?(what: string): void }) {}
 
   get list(): Action[] { return this.o.store.data.actions }
-  private get live(): Action[] { return this.o.store.data.settings.hands ? this.list.filter(a => a.on) : [] }
+  /** Those that may be done here and now. */
+  private get live(): Action[] { const here = home(this.o.sight.source()); return this.o.store.data.settings.hands ? this.list.filter(a => a.on && (!a.where || a.where === here)) : [] }
+
+  /** What has to be looked for in this picture, for the actions that belong to it. */
+  bring(points: Point[]): void {
+    for (const a of this.live) if (!a.quick) {
+      const known = points.some(p => p.text === a.when)
+      try { const p = addPoint(points, a.when); if (!known) p.then = { ...p.then, record: false }; a.pointId = p.id } catch {}
+    }
+  }
 
   /** Is anything waiting for the quick eye? */
   get quick(): boolean { return this.live.some(a => a.quick) }
@@ -117,11 +131,14 @@ export class Actions {
     const list = steps(a.steps)
     if (!target && (a.quick || list.some(s => s.do === 'click' && !s.at))) throw new Error('要说清点的是什么（target）')
     if (this.list.length >= 20) throw new Error('最多记 20 个动作')
-    const point = a.quick ? undefined : this.o.store.add(when)
-    if (point && !this.list.some(x => x.pointId === point.id)) point.then = { ...point.then, record: false }
+    const points = this.o.sight.points(), where = home(this.o.sight.source())
+    if (!points || !where) throw new Error('先盯一个应用或画面，再加动作')
+    const known = points.some(p => p.text === when)
+    const point = a.quick ? undefined : addPoint(points, when)
+    if (point && !known) point.then = { ...point.then, record: false }
     const x: Action = {
       id: newId(), name: String(a.name ?? '').trim().slice(0, 40) || when, when, steps: list, on: true, kept: false, runs: 0, gap: Math.min(3600, Math.max(1, Number(a.gap) || 3)),
-      ...(target ? { target } : {}), ...(a.quick ? { quick: true } : {}), ...(point ? { pointId: point.id } : {}), ...(a.check ? { check: String(a.check).trim().slice(0, 80) } : {}),
+      ...(target ? { target } : {}), ...(a.quick ? { quick: true } : {}), where, ...(point ? { pointId: point.id } : {}), ...(a.check ? { check: String(a.check).trim().slice(0, 80) } : {}),
     }
     this.list.unshift(x)
     this.o.store.save()
@@ -130,7 +147,7 @@ export class Actions {
 
   set(id: string, a: { on?: unknown; kept?: unknown; name?: unknown }): Action {
     const x = this.one(id)
-    if (typeof a.on === 'boolean') { x.on = a.on; this.misses.delete(id); this.eyes.delete(id); const p = this.o.store.data.points.find(p => p.id === x.pointId); if (p && a.on) p.on = true }
+    if (typeof a.on === 'boolean') { x.on = a.on; this.misses.delete(id); this.eyes.delete(id); const p = this.o.sight.points()?.find(p => p.id === x.pointId); if (p && a.on) p.on = true }
     if (a.kept === true) x.kept = true
     if (typeof a.name === 'string' && a.name.trim()) x.name = a.name.trim().slice(0, 40)
     this.o.store.save()
@@ -141,7 +158,8 @@ export class Actions {
     const x = this.one(id), d = this.o.store.data
     d.actions = d.actions.filter(a => a !== x)
     // What was only looked for because of it.
-    if (x.pointId && !d.actions.some(a => a.pointId === x.pointId)) d.points = d.points.filter(p => p.id !== x.pointId || p.then.record)
+    const points = this.o.sight.points(), at = points?.findIndex(p => p.id === x.pointId && !p.then.record) ?? -1
+    if (at >= 0 && !d.actions.some(a => a.pointId === x.pointId)) points!.splice(at, 1)
     this.eyes.delete(id)
     this.o.store.save()
   }

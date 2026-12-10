@@ -149,7 +149,10 @@ def do(q):
             raise No("你正在用鼠标或键盘")
         if s["do"] == "click":
             left, top, width, height = rect(place)
-            click(left + width * s["at"][0] / 1000, top + height * s["at"][1] / 1000, s.get("button", "left"), s.get("times", 1))
+            x, y = left + width * s["at"][0] / 1000, top + height * s["at"][1] / 1000
+            if not any(b.origin.x <= x < b.origin.x + b.size.width - 3 and b.origin.y <= y < b.origin.y + b.size.height for b in map(Quartz.CGDisplayBounds, Quartz.CGGetActiveDisplayList(16, None, None)[1])):
+                raise No("那个窗口收在屏幕边上，点不到")
+            click(x, y, s.get("button", "left"), s.get("times", 1))
         elif s["do"] == "key":
             key(s["keys"])
         elif s["do"] == "type":

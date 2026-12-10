@@ -9,8 +9,8 @@ import { Engine } from './engine.ts'
 import { output, places } from './proc.ts'
 import { hits, Scan, scanInfo } from './scan.ts'
 import { ffmpeg, Setup } from './setup.ts'
-import { cameraAllowed, devices, open, play, privacySettings, type Sound, SOUNDS, type Source, type Ways, MAC_PACKAGES, windows, windowThumb } from './source.ts'
-import { type Action, type Level, LEVELS, newId, Store, type Then } from './store.ts'
+import { cameraAllowed, devices, open, play, privacySettings, type Sound, SOUNDS, type Source, type Ways, MAC_PACKAGES, mayMove, windows, windowThumb } from './source.ts'
+import { type Action, addPoint, type Level, LEVELS, newId, type Point, Store, type Then } from './store.ts'
 import { safe, Watch } from './watch.ts'
 
 export interface Config { dataDir: string; rtmpPort: number }
@@ -37,16 +37,19 @@ export class Service {
     this.engine = new Engine({ python: at.python, model: () => this.setup.model(), log })
     this.hand = new Hand({ python: () => at.python, ready: () => { this.needReady(); return this.setup.extra(MAC_PACKAGES) }, log })
     this.actions = new Actions({ store: this.store, hand: this.hand, log, sight: {
-      source: () => this.watch?.source, picture: () => this.watch?.now(),
+      source: () => this.watch?.over ? undefined : this.watch?.source, points: () => this.watch?.over ? undefined : this.watch?.points, picture: () => this.watch?.now(),
       find: (jpeg, thing) => this.engine.find(jpeg, thing),
       sees: async (jpeg, what) => { const id = newId(); const r = await this.engine.tick(id, 0, jpeg, [what]); this.engine.forget({ session: id }); return r.scores[0]! },
     } })
     this.codes = new Codes({ store: this.store, hand: this.hand, copy, log })
     if (this.setup.state().ready) this.codes.sync()
     rmSync(at.ring, { recursive: true, force: true }) // left by a crash
+    this.watch = Watch.last(this.watching())
   }
 
   private ways = (): Ways => ({ ffmpeg: ffmpeg(this.config.dataDir), python: places(this.config.dataDir).python, rtmpPort: this.config.rtmpPort, pushKey: this.store.data.settings.pushKey })
+
+  private watching() { return { dataDir: this.config.dataDir, store: this.store, engine: this.engine, ways: this.ways, log: this.log, act: this.actions } }
 
   private needReady(): void {
     if (!this.setup.state().ready) throw new Error('还没准备好：先在 BigEye 页面点「一键准备」')
@@ -64,29 +67,65 @@ export class Service {
 
   // ── Live ──
 
-  async start(s: Source): Promise<{ scan?: boolean; fetching?: boolean }> {
+  async start(s: Source, points: string[] = []): Promise<{ scan?: boolean; fetching?: boolean }> {
     this.needReady()
     if (!['camera', 'screen', 'window', 'url', 'push', 'replay'].includes(s.kind)) throw new Error('不认识这种画面')
     s = { kind: s.kind, value: String(s.value ?? '').trim(), title: String(s.title || s.value || 'OBS') }
     if (s.kind === 'url') {
-      if (existsSync(tilde(s.value))) return this.openFile(tilde(s.value))
+      if (existsSync(tilde(s.value))) return this.openFile(tilde(s.value), undefined, false, points)
       if (!PAGE.test(s.value)) throw new Error('粘贴一个直播或摄像头的地址')
       // A recorded video behind a link is read through, not watched.
       if (/^https?:/i.test(s.value)) {
         const input = await open(s, this.ways())
-        if (input.vod) { this.fetch(s.value, input.title ?? s.title); return { scan: true, fetching: true } }
+        if (input.vod) { this.fetch(s.value, input.title ?? s.title, points); return { scan: true, fetching: true } }
       }
     }
     if (s.kind === 'camera' && !await cameraAllowed()) { privacySettings('camera'); throw new Error('先在打开的系统设置里允许使用摄像头，再试一次') }
-    await this.watch?.stop()
-    this.watch = new Watch({ ...s }, { dataDir: this.config.dataDir, store: this.store, engine: this.engine, ways: this.ways, log: this.log, act: this.actions })
-    this.watch.start()
+    if (s.kind === 'screen' && process.platform === 'darwin') await this.setup.extra(MAC_PACKAGES).catch(err => this.log(`screen: ${(err as Error).message}`))
+    const list: Point[] = []
+    for (const p of points) addPoint(list, p)
+    await this.begin(s, list)
     this.store.remember(s)
-    this.engine.start().catch(() => {})
     return {}
   }
 
-  async stop(): Promise<void> { const w = this.watch; this.watch = undefined; await w?.stop() }
+  /** A watch of its own, with what is to be looked for in it. The one before it is put away. */
+  private async begin(s: Source, points: Point[]): Promise<void> {
+    const old = this.watch
+    await old?.stop()
+    old?.discard()
+    this.watch = new Watch({ ...s }, this.watching(), points)
+    this.actions.bring(points)
+    this.watch.start()
+    this.engine.start().catch(() => {})
+  }
+
+  /** Over, but still there to look back at. */
+  async stop(): Promise<void> { await this.watch?.stop() }
+
+  pause(): void { this.watch?.pause() }
+  resume(): void { this.watch?.resume() }
+
+  /** The same picture, looking for the same things. */
+  async again(): Promise<void> {
+    if (!this.watch) throw new Error('没有盯过的画面')
+    this.needReady()
+    const { source, points } = this.watch
+    if (source.kind === 'camera' && !await cameraAllowed()) { privacySettings('camera'); throw new Error('先在打开的系统设置里允许使用摄像头，再试一次') }
+    await this.begin(source, points)
+  }
+
+  /** Done with the one that is over. */
+  async close(): Promise<void> {
+    const w = this.watch
+    if (!w) return
+    await w.stop()
+    if (this.watch === w) this.watch = undefined
+    w.discard()
+  }
+
+  /** Let the watched window, when it is minimised, be kept in sight at the edge of the screen. */
+  async keepWindow(): Promise<{ allowed: boolean }> { return { allowed: process.platform === 'darwin' && await mayMove(places(this.config.dataDir).python) } }
 
   /** The windows there are to watch. What it takes to see them is fetched the first time (a few MB, seconds). */
   async windows() {
@@ -110,12 +149,13 @@ export class Service {
 
   // ── Files ──
 
-  openFile(path: string, title?: string, uploaded = false): { scan: true } {
+  openFile(path: string, title?: string, uploaded = false, points: string[] = []): { scan: true } {
     this.needReady()
     path = tilde(path)
     if (!existsSync(path) || !statSync(path).isFile()) throw new Error('找不到这个视频')
     const known = this.store.data.scans.find(x => x.path === path)
     const info = known ?? scanInfo(path, title, uploaded)
+    for (const p of points) addPoint(info.points, p)
     this.store.data.scans = [info, ...this.store.data.scans.filter(x => x !== info)]
     for (const old of this.store.data.scans.splice(8)) this.forget(old.id)
     this.store.save()
@@ -146,7 +186,7 @@ export class Service {
     if (info?.uploaded && info.path.startsWith(at.uploads)) rmSync(info.path, { force: true })
   }
 
-  private fetch(url: string, title: string): void {
+  private fetch(url: string, title: string, points: string[] = []): void {
     this.fetchStop?.abort()
     const stop = (this.fetchStop = new AbortController())
     const job = (this.fetching = { title, pct: 0 } as NonNullable<Service['fetching']>)
@@ -154,7 +194,7 @@ export class Service {
     mkdirSync(dir, { recursive: true })
     void output(places(this.config.dataDir).python, ['-m', 'yt_dlp', '--newline', '--no-playlist', '--no-warnings', '--ffmpeg-location', ffmpeg(this.config.dataDir), '-f', 'bv*[height<=1080][vcodec^=avc]+ba[ext=m4a]/b[height<=1080]/bv*[height<=1080]+ba/b', '--merge-output-format', 'mp4', '-o', file, url], {
       signal: stop.signal, onLine: l => { const m = /(\d+(?:\.\d+)?)%/.exec(l); if (m) job.pct = Math.round(Number(m[1])) },
-    }).then(() => { if (this.fetching === job) { this.fetching = undefined; this.openFile(file, safe(title), true) } }, err => {
+    }).then(() => { if (this.fetching === job) { this.fetching = undefined; this.openFile(file, safe(title), true, points) } }, err => {
       if (stop.signal.aborted) return
       job.error = (err as Error).message.replace(/^ERROR:\s*/, '')
     })
@@ -183,13 +223,15 @@ export class Service {
 
   // ── What to look for ──
 
-  points(a: { op: string; id?: string; text?: string; level?: string; on?: boolean; then?: Partial<Then> }) {
-    const all = this.store.data.points, p = all.find(x => x.id === a.id)
-    if (a.op === 'add') this.store.add(String(a.text ?? ''))
+  points(a: { of?: string; op: string; id?: string; text?: string; level?: string; on?: boolean; then?: Partial<Then> }): Point[] {
+    const of = a.of === 'scan' || a.of === 'watch' ? a.of : this.watch && !this.watch.over ? 'watch' : 'scan'
+    const all = of === 'scan' ? this.scan?.points : this.watch?.points, p = all?.find(x => x.id === a.id)
+    if (!all) throw new Error('先打开一个视频，或盯一路画面')
+    if (a.op === 'add') addPoint(all, String(a.text ?? ''))
     else if (!p) throw new Error('没有这一条')
     else if (a.op === 'remove') {
-      this.store.data.points = all.filter(x => x !== p)
-      this.store.data.actions = this.store.data.actions.filter(x => x.pointId !== p.id)
+      all.splice(all.indexOf(p), 1)
+      if (of === 'watch') this.store.data.actions = this.store.data.actions.filter(x => x.pointId !== p.id)
     }
     else if (a.op === 'set') {
       if (a.level && a.level in LEVELS) p.level = a.level as Level
@@ -205,8 +247,8 @@ export class Service {
       }
     }
     this.store.save()
-    if (this.scan && this.scan.state !== 'paused') this.scan.go()
-    return this.store.data.points
+    if (of === 'scan' && this.scan && this.scan.state !== 'paused') this.scan.go()
+    return all
   }
 
   settings(a: Record<string, unknown>) {
@@ -236,11 +278,11 @@ export class Service {
   }
 
   /** Put the hits of the film being read into the recordings folder. */
-  async cut(a: { from?: number; to?: number; pointId?: string }): Promise<string[]> {
+  async cut(a: { from?: number; to?: number; pointId?: string; pre?: number; post?: number }): Promise<string[]> {
     if (!this.scan) throw new Error('没有打开视频')
     const list = a.from !== undefined && a.to !== undefined ? [{ from: a.from, to: a.to, pointId: a.pointId ?? '' }] : this.scan.hits()
     const files: string[] = []
-    for (const h of list) files.push(await this.scan.cut(h.from, h.to, this.store.data.points.find(p => p.id === h.pointId)?.text ?? '片段'))
+    for (const h of list) files.push(await this.scan.cut(h.from, h.to, this.scan.points.find(p => p.id === h.pointId)?.text ?? '片段', { pre: around(a.pre), post: around(a.post) }))
     return files
   }
 
@@ -249,7 +291,7 @@ export class Service {
     return {
       setup: this.setup.state(),
       engine: { status: this.engine.status, error: this.engine.error, device: this.engine.device },
-      settings: d.settings, points: d.points, recents: d.recents, scans: d.scans,
+      settings: d.settings, recents: d.recents, scans: d.scans,
       clips: d.clips.slice(0, 60),
       actions: d.actions.map(a => ({ ...a, does: inWords(a.steps) })), looking: this.actions.watching(), mac: process.platform === 'darwin',
       watch: this.watch && { ...this.watch.summary(), ticks: this.watch.ticks.filter(t => t.t > since) },
@@ -260,6 +302,7 @@ export class Service {
 }
 
 export { hits }
+const around = (v: unknown) => Number.isFinite(v) ? Math.min(3600, Math.max(0, Number(v))) : undefined
 export const tilde = (p: string) => p.startsWith('~') ? join(homedir(), p.slice(1)) : p
 /** The site in an address, or a bare site name. */
 const host = (s: string) => s.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[/:?#].*$/, '').replace(/^www\./, '').replace(/[^a-z0-9.-]/g, '')
