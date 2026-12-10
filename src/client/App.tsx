@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
-import { type Act, ago, clock, post, type Source, type State, type Tick, type Win, type Windows } from './api.ts'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
+import { type Act, ago, type Clip, clock, direct, hm, post, type ScanInfo, type Source, span, type State, type Tick, type WatchView, when, type Win, type Windows } from './api.ts'
 import { Eye } from './eye.tsx'
 import { Icon } from './icons.tsx'
 import { LOGO } from './logo.ts'
-import { Gear, useAway, useSize } from './parts.tsx'
+import { Gear, useSize } from './parts.tsx'
+import { Layer, Pop, Tips, useAway } from './pop.tsx'
 import { ScanPage, WatchPage } from './work.tsx'
 
 type View = 'home' | 'watch' | 'scan'
 const kindIcon = { camera: Icon.camera, screen: Icon.screen, window: Icon.window, url: Icon.link, push: Icon.push, replay: Icon.film }
+const kindName = { camera: '摄像头', screen: '屏幕', window: '应用', url: '地址', push: 'OBS 推流', replay: '画面' }
+/** A watch can go on for hours: this many looks are kept in the page. */
+const KEPT = 20000
 
 export function App(p: { onClose?(): void }) {
   const [s, setS] = useState<State>()
@@ -15,24 +19,26 @@ export function App(p: { onClose?(): void }) {
   const [error, setError] = useState('')
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState<{ name: string; pct: number }>()
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
   const ticks = useRef<{ id: string; list: Tick[] }>({ id: '', list: [] })
 
   const load = useCallback(async () => {
     try {
-      const since = ticks.current.list.at(-1)?.t ?? 0
+      const w0 = ticks.current
+      const since = w0.list.at(-1)?.t ?? 0
       const n: State = await fetch(`/bigeye/state?since=${since}`, { cache: 'no-store' }).then(r => r.json())
       const w = n.watch
       if (!w) ticks.current = { id: '', list: [] }
       else {
-        // Another source: its own history, from the start.
-        if (ticks.current.id !== w.id) { ticks.current = { id: w.id, list: [] }; if (since) { void load(); return } }
-        const list = [...ticks.current.list, ...w.ticks.filter(t => t.t > (ticks.current.list.at(-1)?.t ?? 0))]
-        ticks.current.list = list.slice(-1200)
+        // Another watch: its own history, from the start.
+        if (w0.id !== w.id) { ticks.current = { id: w.id, list: [] }; if (since) { void load(); return } }
+        const last = ticks.current.list.at(-1)?.t ?? 0, more = (w.ticks ?? []).filter(t => t.t > last)
+        if (more.length) ticks.current.list = [...ticks.current.list, ...more].slice(-KEPT)
         w.ticks = ticks.current.list
       }
       setS(n)
       setView(v => {
-        if (v === undefined) return w ? 'watch' : 'home'
+        if (v === undefined) return w && w.state !== 'ended' ? 'watch' : 'home'
         if (v === 'watch' && !w) return 'home'
         if (v === 'scan' && !n.scan) return 'home'
         return v
@@ -42,13 +48,13 @@ export function App(p: { onClose?(): void }) {
   useEffect(() => { void load(); const timer = setInterval(load, 1000); return () => clearInterval(timer) }, [load])
 
   const act = useCallback(async <T,>(route: string, body?: unknown): Promise<T | undefined> => {
-    try { setError(''); return await post<T>(route, body) } catch (e) { setError((e as Error).message); return undefined } finally { void load() }
+    try { setError(''); return await post<T>(route, body) } catch (e) { setError((e as Error).message || '没做成'); return undefined } finally { await load() }
   }, [load])
   useEffect(() => { if (!error) return; const timer = setTimeout(() => setError(''), 7000); return () => clearTimeout(timer) }, [error])
 
   const go = async (route: string, body: unknown) => {
     const r = await act<{ scan?: boolean; fetching?: boolean }>(route, body)
-    if (r) { await load(); setView(r.fetching ? 'home' : r.scan ? 'scan' : 'watch') }
+    if (r) setView(r.fetching ? 'home' : r.scan ? 'scan' : 'watch')
   }
   const upload = (file: File) => {
     if (!/^video\/|\.(mkv|ts|flv|avi|wmv|mts|m2ts)$/i.test(file.type || file.name) && !/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) { setError('这不是视频'); return }
@@ -73,18 +79,21 @@ export function App(p: { onClose?(): void }) {
 
   const files = (e: DragEvent) => e.dataTransfer.types.includes('Files')
   const ready = s?.setup.ready
-  const home = !!s && !!view && !!ready && !(view === 'watch' && s.watch) && !(view === 'scan' && s.scan)
-  return <div className="vg"
+  const home = !!s && !!view && !!ready && !s.setup.running && !(view === 'watch' && s.watch) && !(view === 'scan' && s.scan)
+  return <div className="bigeye-root" ref={setRoot}
     onDragOver={e => { if (files(e) && ready) { e.preventDefault(); e.stopPropagation(); setDragging(true) } }}
     onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false) }}
     onDrop={e => { if (!files(e)) return; e.preventDefault(); e.stopPropagation(); setDragging(false); const f = e.dataTransfer.files[0]; if (f && ready) upload(f) }}>
-    {!s || !view ? <div className="vg-blank" />
-      : !ready ? <SetupPage s={s} act={act} onClose={p.onClose} />
-        : view === 'watch' && s.watch ? <WatchPage s={s} w={s.watch} act={act} home={() => setView('home')} />
-          : view === 'scan' && s.scan ? <ScanPage key={s.scan.id} s={s} scan={s.scan} act={act} home={() => setView('home')} />
-            : <Home s={s} go={go} act={act} upload={upload} uploading={uploading} show={setView} onClose={p.onClose} dragging={dragging} />}
-    {dragging && !home && <div className="vg-dropping"><i /><i /><i /><i /><Eye size={84} wide /><b>松手，开始找</b></div>}
-    {error && <div className="vg-toast" role="alert">{error}</div>}
+    <Layer.Provider value={root}>
+      {!s || !view ? <div className="bigeye-blank" />
+        : !ready || s.setup.running ? <SetupPage s={s} act={act} onClose={p.onClose} />
+          : view === 'watch' && s.watch ? <WatchPage s={s} w={s.watch} act={act} home={() => setView('home')} />
+            : view === 'scan' && s.scan ? <ScanPage key={s.scan.id} s={s} scan={s.scan} act={act} home={() => setView('home')} />
+              : <Home s={s} go={go} act={act} upload={upload} uploading={uploading} show={setView} onClose={p.onClose} dragging={dragging} />}
+      {dragging && !home && <div className="bigeye-dropping"><Eye size={84} wide /><b>松手，在这个视频里找</b></div>}
+      {error && <div className="bigeye-toast" role="alert">{error}</div>}
+      <Tips />
+    </Layer.Provider>
   </div>
 }
 
@@ -95,26 +104,26 @@ const STEP_NAMES: Record<string, string> = { python: '运行环境', packages: '
 function SetupPage(p: { s: State; act: Act; onClose?(): void }) {
   const { setup } = p.s
   const begun = setup.steps.length > 0
-  return <div className="vg-home vg-setup">
-    <header className="vg-home-top"><span className="vg-brand"><img src={LOGO} alt="" />BigEye</span><span className="vg-grow" />{p.onClose && <button className="vg-ghost" onClick={p.onClose} aria-label="关闭"><Icon.x /></button>}</header>
-    <div className="vg-setup-mid">
-      <div className="vg-halo"><Eye size={112} busy={setup.running} /></div>
-      <h1>说一句要盯的事，它替你看着</h1>
-      <p className="vg-lead">视频不用播放，直接找出那几段。直播一发生就录下来。<br />都在这台电脑上看，画面不上传。</p>
-      {begun && <div className="vg-steps">
-        {setup.steps.map((st, i) => <div key={st.id} className={`vg-step vg-${st.state}`}>
-          <span className="vg-step-n">{st.state === 'done' ? <Icon.check /> : st.state === 'fail' ? <Icon.x /> : st.state === 'run' ? <i className="vg-spin" /> : i + 1}</span>
-          <span className="vg-step-name">{STEP_NAMES[st.id] ?? st.id}</span>
-          <span className="vg-step-detail">{st.state === 'run' ? st.detail : st.state === 'done' ? '好了' : ''}</span>
-          {st.state === 'run' && <span className="vg-prog"><i style={{ width: `${st.pct ?? 0}%` }} className={st.pct === undefined ? 'vg-unknown' : ''} /></span>}
+  return <div className="bigeye-home bigeye-setup">
+    <header className="bigeye-top"><span className="bigeye-brand"><img src={LOGO} alt="" />BigEye</span><span className="bigeye-grow" />{p.onClose && <button className="bigeye-ghost" onClick={p.onClose} aria-label="关闭"><Icon.x /></button>}</header>
+    <div className="bigeye-setup-mid">
+      <div className="bigeye-halo"><Eye size={104} busy={setup.running} /></div>
+      {setup.ready ? <><h1>正在更新运行环境</h1><p className="bigeye-lead">一会儿就好。模型不会重下。</p></>
+        : <><h1>说一句要盯的事，它替你看着</h1><p className="bigeye-lead">视频不用播放，直接找出那几段。画面一发生就录下来。<br />都在这台电脑上看，画面不上传。</p></>}
+      {begun && <div className="bigeye-steps">
+        {setup.steps.map((st, i) => <div key={st.id} className={`bigeye-step bigeye-${st.state}`}>
+          <span className="bigeye-step-n">{st.state === 'done' ? <Icon.check size={13} /> : st.state === 'fail' ? <Icon.x size={13} /> : st.state === 'run' ? <i className="bigeye-spin" /> : i + 1}</span>
+          <span className="bigeye-step-name">{STEP_NAMES[st.id] ?? st.id}</span>
+          <span className="bigeye-step-detail">{st.state === 'run' ? st.detail : st.state === 'done' ? '好了' : ''}</span>
+          {st.state === 'run' && <span className="bigeye-prog"><i style={{ width: `${st.pct ?? 0}%` }} className={st.pct === undefined ? 'bigeye-unknown' : ''} /></span>}
         </div>)}
       </div>}
-      {setup.error && <p className="vg-err"><b>没准备好</b>{setup.error}</p>}
-      {setup.blocked ? <p className="vg-err"><b>这台电脑用不了</b>{setup.blocked}</p>
-        : setup.running ? <button className="vg-btn vg-quiet" onClick={() => p.act('setup/cancel')}>先停一下</button>
+      {setup.error && <p className="bigeye-err"><b>没准备好</b>{setup.error}</p>}
+      {setup.blocked ? <p className="bigeye-err"><b>这台电脑用不了</b>{setup.blocked}</p>
+        : setup.running ? <button className="bigeye-btn" onClick={() => p.act('setup/cancel')}>先停一下</button>
           : <>
-            <button className="vg-btn vg-primary vg-big" onClick={() => p.act('setup')}>{setup.error ? '再试一次' : begun ? '接着准备' : '一键准备'}</button>
-            {setup.bytes > 0 && <p className="vg-note">要下载约 {Math.ceil(setup.bytes / 1e9)} GB，只有这一次{begun ? '，下过的不会重下' : ''}</p>}
+            <button className="bigeye-btn bigeye-primary bigeye-big" onClick={() => p.act('setup')}>{setup.error ? '再试一次' : begun ? '接着准备' : '一键准备'}</button>
+            {setup.bytes > 0 && <p className="bigeye-note">要下载约 {Math.ceil(setup.bytes / 1e9)} GB，只有这一次{begun ? '，下过的不会重下' : ''}</p>}
           </>}
     </div>
   </div>
@@ -127,9 +136,9 @@ function Home(p: { s: State; go(route: string, body: unknown): Promise<void>; ac
   const [url, setUrl] = useState('')
   const [menu, setMenu] = useState<{ id: string; name: string }[]>()
   const [picking, setPicking] = useState(false)
+  const [library, setLibrary] = useState(false)
   const [busy, setBusy] = useState('')
-  const pick = useRef<HTMLInputElement>(null), ways = useRef<HTMLDivElement>(null)
-  useAway(!!menu, ways, () => setMenu(undefined))
+  const pick = useRef<HTMLInputElement>(null), cam = useRef<HTMLButtonElement>(null)
   const start = async (src: Source) => { setBusy(src.kind); setMenu(undefined); setPicking(false); await p.go('start', src); setBusy('') }
   const camera = async () => {
     if (menu) return setMenu(undefined)
@@ -139,69 +148,116 @@ function Home(p: { s: State; go(route: string, body: unknown): Promise<void>; ac
     if (list.length === 1) return start({ kind: 'camera', value: list[0].id, title: list[0].name })
     setMenu(list)
   }
-  const f = s.fetching, up = p.uploading
+  const f = s.fetching, up = p.uploading, w = s.watch
   const saved = s.clips.filter(c => c.state === 'saved').length
-  const old = s.scans.length > 0 || s.recents.length > 0
-  const [root, size] = useSize<HTMLDivElement>(), big = size.w >= 1400 && size.h >= 900
-  return <div ref={root} className={`vg-home ${old ? '' : 'vg-new'} ${big ? 'vg-big' : ''} ${size.h && size.h < 680 ? 'vg-short' : ''}`}>
-    <header className="vg-home-top">
-      <span className="vg-brand"><img src={LOGO} alt="" />BigEye</span>
-      <span className="vg-grow" />
-      {s.watch && <button className={`vg-nowpill ${s.watch.recording ? 'vg-rec' : ''}`} onClick={() => p.show('watch')}><i />{s.watch.recording ? '正在录' : '正在盯'}<b>{s.watch.source.title}</b><Icon.go /></button>}
-      {s.scan && !s.watch && <button className="vg-nowpill vg-file" onClick={() => p.show('scan')}><Icon.film size={15} /><b>{s.scan.title}</b><Icon.go /></button>}
+  // What was opened lately, films and pictures alike. The picture being watched now has its own place above.
+  const sources = s.recents.filter(r => !(w && r.kind === w.source.kind && r.value === w.source.value))
+  const [col, csize] = useSize<HTMLDivElement>()
+  // Whole rows only: one, two or three to a row, never a row with a hole at its end.
+  const every: ({ film: ScanInfo } | { src: Source })[] = [...s.scans.map(film => ({ film })), ...sources.map(src => ({ src }))]
+  const per = Math.min(every.length, csize.w && csize.w < 640 ? 2 : 3)
+  const recent = every.slice(0, every.length <= per ? per : Math.min(2, Math.floor(every.length / per)) * per)
+  const taken = !!up || !!f
+  return <div className="bigeye-home">
+    <header className="bigeye-top">
+      <span className="bigeye-brand"><img src={LOGO} alt="" />BigEye</span>
+      <span className="bigeye-grow" />
       <Gear s={s} act={p.act} />
-      {p.onClose && <button className="vg-ghost" onClick={p.onClose} aria-label="关闭"><Icon.x /></button>}
+      {p.onClose && <button className="bigeye-ghost" onClick={p.onClose} aria-label="关闭"><Icon.x /></button>}
     </header>
-    <div className="vg-home-mid">
-      <div className={`vg-finder ${p.dragging ? 'vg-over' : ''} ${up || f ? 'vg-busy' : ''}`} role="button" tabIndex={0} aria-label="选一个视频"
-        onClick={() => { if (!up && !f) pick.current?.click() }} onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); pick.current?.click() } }}>
-        <i className="vg-fc vg-fc1" /><i className="vg-fc vg-fc2" /><i className="vg-fc vg-fc3" /><i className="vg-fc vg-fc4" />
-        <span className="vg-halo"><Eye size={(old ? 104 : 132) * (big ? 1.3 : size.h && size.h < 680 ? 0.75 : 1)} wide={p.dragging} busy={!!up || (!!f && !f.error)} /></span>
-        {up ? <><b>正在读进来</b><small className="vg-file-name">{up.name}</small><span className="vg-prog vg-wide"><i style={{ width: `${up.pct}%` }} /></span><span className="vg-num">{up.pct}%</span></>
-          : f ? f.error ? <><b>没能取到这个视频</b><small className="vg-file-name vg-bad">{f.error}</small><button className="vg-btn" onClick={e => { e.stopPropagation(); void p.act('fetch/cancel') }}>知道了</button></>
-            : <><b>正在把视频取回来</b><small className="vg-file-name">{f.title}</small><span className="vg-prog vg-wide"><i style={{ width: `${f.pct}%` }} /></span><span className="vg-row"><span className="vg-num">{f.pct}%</span><button className="vg-link" onClick={e => { e.stopPropagation(); void p.act('fetch/cancel') }}>不取了</button></span></>
-            : p.dragging ? <><b>松手，开始找</b><small>不用播放，要的片段自己出来</small></>
-              : <><b>把视频拖进来</b><small>写一句要找的事，不用播放，那几段自己出来</small><span className="vg-pick">选一个视频</span></>}
-      </div>
-      <input ref={pick} type="file" accept="video/*,.mkv,.ts,.flv" hidden onChange={e => { const file = e.target.files?.[0]; if (file) p.upload(file); e.target.value = '' }} />
-      <div className="vg-sub">或者盯着一路画面，一发生就录下来</div>
-      <div className="vg-ways" ref={ways}>
-        <button className="vg-way" onClick={camera} disabled={!!busy}>{busy === 'camera' ? <i className="vg-spin" /> : <Icon.camera />}摄像头</button>
-        <button className="vg-way" onClick={() => setPicking(true)} disabled={!!busy}>{busy === 'screen' || busy === 'window' ? <i className="vg-spin" /> : <Icon.screen />}电脑画面</button>
-        <button className="vg-way" onClick={() => start({ kind: 'push', value: '', title: 'OBS 推流' })} disabled={!!busy}>{busy === 'push' ? <i className="vg-spin" /> : <Icon.push />}OBS 推流</button>
-        <form className="vg-field" onSubmit={e => { e.preventDefault(); if (url.trim()) void start({ kind: 'url', value: url.trim(), title: url.trim() }) }}>
-          <Icon.link />
-          <input value={url} onChange={e => setUrl(e.target.value)} placeholder="直播间、摄像头或视频的地址" spellCheck={false} aria-label="地址" />
-          {url.trim() && <button className="vg-send" disabled={!!busy} aria-label="打开">{busy === 'url' ? <i className="vg-spin" /> : <Icon.go />}</button>}
-        </form>
-        {menu && <div className="vg-pop vg-menu">{menu.length ? menu.map(d => <button key={d.id} onClick={() => start({ kind: 'camera', value: d.id, title: d.name })}><Icon.camera size={16} />{d.name}</button>) : <span className="vg-none">没有找到摄像头</span>}</div>}
-      </div>
-      {old && <section className="vg-recent">
-        <h2>最近{saved > 0 && <button className="vg-link" onClick={() => p.act('reveal')}>录下的 {saved} 段<Icon.go size={13} /></button>}</h2>
-        <div className="vg-cards">
-          {s.scans.slice(0, 8).map(x => <div key={x.id} className="vg-card">
-            <button className="vg-card-main" onClick={() => p.go('scan/open', { id: x.id })}>
-              <span className="vg-card-pic"><Icon.film /><img src={`/bigeye/poster?id=${x.id}`} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = 'none' }} />{x.duration > 0 && <em>{clock(x.duration)}</em>}</span>
-              <b title={x.title}>{x.title}</b><small>{ago(x.at)}</small>
-            </button>
-            <button className="vg-ghost vg-card-x" data-tip="从这里去掉" data-tip-at="left" onClick={() => p.act('scan/remove', { id: x.id })} aria-label="去掉"><Icon.x /></button>
-          </div>)}
+    <div className="bigeye-home-mid">
+      <div className="bigeye-col" ref={col}>
+        {w && <NowCard w={w} clips={s.clips} show={() => p.show('watch')} act={p.act} />}
+        <div className="bigeye-doors">
+          <section className={`bigeye-door bigeye-door-film ${p.dragging ? 'bigeye-dragover' : ''}`}>
+            <h2>在视频里找</h2>
+            <p>写一句要找的事。不用播放，那几段自己出来。</p>
+            <div className={`bigeye-drop ${taken ? 'bigeye-taken' : ''}`} role="button" tabIndex={0} aria-label="选一个视频"
+              onClick={() => { if (!taken) pick.current?.click() }} onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); pick.current?.click() } }}>
+              <span className="bigeye-halo"><Eye size={68} wide={p.dragging} busy={!!up || (!!f && !f.error)} /></span>
+              {up ? <><b>正在读进来 {up.pct}%</b><small className="bigeye-file-name">{up.name}</small><span className="bigeye-prog"><i style={{ width: `${up.pct}%` }} /></span></>
+                : f ? f.error ? <><b>没能取到这个视频</b><small className="bigeye-file-name bigeye-bad">{f.error}</small><button className="bigeye-btn bigeye-small" onClick={e => { e.stopPropagation(); void p.act('fetch/cancel') }}>知道了</button></>
+                  : <><b>正在把视频取回来 {f.pct}%</b><small className="bigeye-file-name">{f.title}</small><span className="bigeye-prog"><i style={{ width: `${f.pct}%` }} /></span><button className="bigeye-link" onClick={e => { e.stopPropagation(); void p.act('fetch/cancel') }}>不取了</button></>
+                  : p.dragging ? <b>松手，就在这个视频里找</b>
+                    : <><b>把视频拖到这里</b><span className="bigeye-pick">或者选一个</span></>}
+            </div>
+            <input ref={pick} type="file" accept="video/*,.mkv,.ts,.flv" hidden onChange={e => { const file = e.target.files?.[0]; if (file) p.upload(file); e.target.value = '' }} />
+          </section>
+          <section className="bigeye-door bigeye-door-live">
+            <h2>盯着画面</h2>
+            <p>写一句要盯的事。一发生就录下来。</p>
+            <div className="bigeye-ways">
+              <button className="bigeye-way" onClick={() => setPicking(true)} disabled={!!busy}>{busy === 'screen' || busy === 'window' ? <i className="bigeye-spin" /> : <Icon.window />}<span><b>应用或屏幕</b><small>盯一个应用的窗口，或者整个屏幕</small></span><Icon.go size={15} /></button>
+              <button className="bigeye-way" ref={cam} onClick={camera} disabled={!!busy}>{busy === 'camera' ? <i className="bigeye-spin" /> : <Icon.camera />}<span><b>摄像头</b><small>电脑上的，或者接着的</small></span><Icon.go size={15} /></button>
+              <button className="bigeye-way" onClick={() => start({ kind: 'push', value: '', title: 'OBS 推流' })} disabled={!!busy}>{busy === 'push' ? <i className="bigeye-spin" /> : <Icon.push />}<span><b>OBS 推流</b><small>把 OBS 里的画面推过来</small></span><Icon.go size={15} /></button>
+            </div>
+          </section>
         </div>
-        {s.recents.length > 0 && <div className="vg-srcs">{s.recents.map((r, i) => { const K = kindIcon[r.kind] ?? Icon.link; return <button key={i} onClick={() => start(r)} disabled={!!busy} title={r.value || r.title}><K size={15} /><span>{r.title}</span></button> })}</div>}
-      </section>}
+        <form className="bigeye-field" onSubmit={e => { e.preventDefault(); if (url.trim()) void start({ kind: 'url', value: url.trim(), title: url.trim() }) }}>
+          <Icon.link />
+          <input value={url} onChange={e => setUrl(e.target.value)} placeholder="或者粘贴一个地址：直播间、网络摄像头、视频链接" spellCheck={false} aria-label="地址" />
+          {url.trim() && <button className="bigeye-send" disabled={!!busy} aria-label="打开">{busy === 'url' ? <i className="bigeye-spin" /> : <Icon.go />}</button>}
+        </form>
+        {(recent.length > 0 || saved > 0) && <section className="bigeye-recent">
+          <h2><span>{recent.length ? '最近' : ''}</span>{saved > 0 && <button className="bigeye-link" onClick={() => setLibrary(true)}>录下的 {saved} 段<Icon.go size={13} /></button>}</h2>
+          {recent.length > 0 && <div className="bigeye-recents" style={{ '--bigeye-n': per } as CSSProperties}>
+            {recent.map(x => 'film' in x ? <FilmRow key={`f${x.film.id}`} x={x.film} now={s.scan} open={() => p.go('scan/open', { id: x.film.id })} remove={() => p.act('scan/remove', { id: x.film.id })} />
+              : <div key={`s${x.src.kind}${x.src.value}${x.src.title}`} className="bigeye-rc">
+                <button className="bigeye-rc-main" onClick={() => start(x.src)} disabled={!!busy} data-tip={x.src.kind === 'url' ? x.src.value : undefined}>
+                  <span className="bigeye-rc-pic bigeye-rc-src">{(() => { const K = kindIcon[x.src.kind] ?? Icon.link; return <K size={20} /> })()}</span>
+                  <span className="bigeye-rc-txt"><b>{x.src.title}</b><small>{kindName[x.src.kind] && kindName[x.src.kind] !== x.src.title ? `${kindName[x.src.kind]} · ` : ''}再盯一次</small></span>
+                </button>
+              </div>)}
+          </div>}
+        </section>}
+      </div>
     </div>
+    {menu && <Pop anchor={cam} close={() => setMenu(undefined)} width={280} className="bigeye-menu" label="选一个摄像头">{menu.length ? menu.map(d => <button key={d.id} onClick={() => start({ kind: 'camera', value: d.id, title: d.name })}><Icon.camera size={16} />{d.name}</button>) : <span className="bigeye-menu-none">没有找到摄像头</span>}</Pop>}
     {picking && <Picker start={start} close={() => setPicking(false)} act={p.act} />}
+    {library && <Library s={s} act={p.act} close={() => setLibrary(false)} />}
   </div>
 }
 
-/** The whole screen, or one app's window. */
+function FilmRow(p: { x: ScanInfo; now?: State['scan']; open(): void; remove(): void }) {
+  const { x } = p
+  const [pic, setPic] = useState(true)
+  const going = p.now?.id === x.id && (p.now.state === 'reading' || p.now.state === 'opening') ? p.now : undefined
+  return <div className="bigeye-rc">
+    <button className="bigeye-rc-main" onClick={p.open} data-tip={x.title.length > 18 ? x.title : undefined}>
+      <span className="bigeye-rc-pic"><Icon.film size={20} />{pic && <img src={`/bigeye/poster?id=${x.id}`} alt="" loading="lazy" onError={() => setPic(false)} />}</span>
+      <span className="bigeye-rc-txt"><b>{x.title}</b><small>{going ? <span className="bigeye-going"><i className="bigeye-spin" />正在找 {Math.floor(going.progress.all * 100)}%</span> : <>视频{x.duration > 0 ? ` · ${clock(x.duration)}` : ''} · {ago(x.at)}</>}</small></span>
+    </button>
+    <button className="bigeye-ghost bigeye-rc-x" data-tip="从这里去掉（不删视频）" onClick={p.remove} aria-label="去掉"><Icon.x /></button>
+  </div>
+}
+
+/** The picture being watched, or just watched: the way back to it. */
+function NowCard(p: { w: WatchView; clips: Clip[]; show(): void; act: Act }) {
+  const { w } = p
+  const ended = w.state === 'ended', paused = w.state === 'paused'
+  const n = p.clips.filter(c => c.watch === w.id && c.state !== 'failed').length
+  const [pic, setPic] = useState(true)
+  const t = w.frames?.to
+  const say = ended ? '刚盯完' : paused ? '暂停着' : w.recording ? '正在录' : w.state === 'failed' ? '画面打不开' : '正在盯'
+  return <div className={`bigeye-nowcard ${ended ? 'bigeye-ended' : w.recording ? 'bigeye-rec' : ''}`}>
+    <button className="bigeye-now-main" onClick={p.show}>
+      <span className="bigeye-rc-pic">{(() => { const K = kindIcon[w.source.kind] ?? Icon.link; return <K size={20} /> })()}{pic && t ? <img key={ended ? 'end' : Math.floor(t / 10000)} src={`/bigeye/watch/frame?id=${w.id}&t=${Math.round(t / 1000) * 1000}`} alt="" onError={() => setPic(false)} /> : null}</span>
+      <span className="bigeye-rc-txt"><b><i className={`bigeye-dot ${ended ? '' : paused ? 'bigeye-held' : w.recording ? 'bigeye-rec' : w.state === 'failed' ? '' : 'bigeye-live'}`} />{say}<span>{w.source.title}</span></b>
+        <small>{ended ? `${hm(w.startedAt)}–${hm(w.endedAt ?? Date.now())}` : `从 ${hm(w.startedAt)} 开始`}{n ? ` · 录下 ${n} 段` : ''}{(w.points ?? []).length ? ` · ${w.points.map(x => x.text).join('、')}` : ''}</small></span>
+      <span className="bigeye-now-go">{ended ? '回看' : '回去看'}<Icon.go size={14} /></span>
+    </button>
+    {ended && <button className="bigeye-ghost" onClick={() => p.act('close')} data-tip="收起来。录下的都还在" aria-label="收起来"><Icon.x /></button>}
+  </div>
+}
+
+/** One app's window, or the whole screen. Apps first: that is what is watched most. */
 function Picker(p: { start(src: Source): void; close(): void; act: Act }) {
   const [screens, setScreens] = useState<{ id: string; name: string }[]>()
   const [wins, setWins] = useState<Windows>()
   const [err, setErr] = useState('')
   const [n, setN] = useState(0)
   const box = useRef<HTMLDivElement>(null)
-  useAway(true, box, p.close)
+  useAway(true, [box], p.close)
   useEffect(() => {
     let on = true
     setWins(undefined); setErr('')
@@ -209,31 +265,59 @@ function Picker(p: { start(src: Source): void; close(): void; act: Act }) {
     fetch('/bigeye/windows').then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j }).then((j: Windows) => { if (on) setWins(j) }).catch(e => { if (on) { setErr((e as Error).message || '没能列出窗口'); setWins({ supported: true, allowed: true, windows: [] }) } })
     return () => { on = false }
   }, [n])
-  const apps = wins?.windows ?? []
-  return <div className="vg-sheet-back">
-    <div className="vg-sheet" ref={box} role="dialog" aria-label="盯哪个画面">
-      <header><b>盯哪个画面</b><span className="vg-grow" /><button className="vg-ghost" onClick={() => setN(n + 1)} data-tip="再看一次" aria-label="再看一次"><Icon.refresh /></button><button className="vg-ghost" onClick={p.close} aria-label="关闭"><Icon.x /></button></header>
-      <div className="vg-sheet-body">
-        <div className="vg-tiles">
-          {(screens ?? []).map(d => <button key={d.id} className="vg-tile vg-tile-screen" onClick={() => p.start({ kind: 'screen', value: d.id, title: d.name })}>
-            <span className="vg-tile-pic"><Icon.screen size={30} /></span><b>{d.name === '屏幕' ? '整个屏幕' : `整个${d.name}`}</b><small>屏幕上有什么就盯什么</small>
-          </button>)}
-          {apps.map(w => <WinTile key={w.id} w={w} start={p.start} />)}
-        </div>
-        {!wins ? <p className="vg-sheet-note"><i className="vg-spin" />正在找打开着的窗口，第一次要十几秒</p>
+  const apps = useMemo(() => [...(wins?.windows ?? [])].sort((a, b) => Number(!!a.minimised) - Number(!!b.minimised)), [wins])
+  return <div className="bigeye-sheet-back">
+    <div className="bigeye-sheet" ref={box} role="dialog" aria-label="盯哪个应用">
+      <header><b>盯哪个应用</b><span className="bigeye-grow" /><button className="bigeye-ghost" onClick={() => setN(n + 1)} data-tip="重新找一遍" aria-label="重新找一遍"><Icon.refresh /></button><button className="bigeye-ghost" onClick={p.close} aria-label="关闭"><Icon.x /></button></header>
+      <div className="bigeye-sheet-body">
+        {apps.length > 0 && <div className="bigeye-tiles">{apps.map(w => <WinTile key={w.id} w={w} start={p.start} />)}</div>}
+        {!wins ? <p className="bigeye-sheet-note"><i className="bigeye-spin" />正在找打开着的应用，第一次要十几秒</p>
           : !wins.supported ? null
-            : !wins.allowed ? <div className="vg-sheet-ask"><Icon.lock size={20} /><div><b>想只盯某个应用的窗口，要先允许「屏幕录制」</b><small>在系统设置里给 DSH 打开，再回来看一次</small></div><button className="vg-btn" onClick={() => p.act('privacy', { kind: 'screen' })}>打开系统设置</button><button className="vg-btn vg-quiet" onClick={() => setN(n + 1)}>再看一次</button></div>
-              : err ? <p className="vg-sheet-note vg-bad">{err}</p>
-                : !apps.length ? <p className="vg-sheet-note">没有找到打开着的窗口</p> : null}
+            : !wins.allowed ? <div className="bigeye-sheet-ask"><Icon.lock size={20} /><div><b>要盯某个应用，先允许「屏幕录制」</b><small>在系统设置里给 DSH 打开，再回来重新找一遍</small></div><button className="bigeye-btn bigeye-primary" onClick={() => p.act('privacy', { kind: 'screen' })}>打开系统设置</button><button className="bigeye-btn" onClick={() => setN(n + 1)}>重新找一遍</button></div>
+              : err ? <p className="bigeye-sheet-note bigeye-bad">{err}</p>
+                : !apps.length ? <p className="bigeye-sheet-note">没有找到打开着的应用</p> : null}
+        {(screens ?? []).length > 0 && <div className="bigeye-screens">
+          {(screens ?? []).map(d => <button key={d.id} className="bigeye-screen" onClick={() => p.start({ kind: 'screen', value: d.id, title: d.name })}>
+            <Icon.screen /><span><b>{d.name === '屏幕' ? '整个屏幕' : `整个${d.name}`}</b><small>屏幕上有什么就盯什么（不含 DSH 自己）</small></span><Icon.go size={15} />
+          </button>)}
+        </div>}
       </div>
     </div>
   </div>
 }
 
 function WinTile(p: { w: Win; start(src: Source): void }) {
-  const [ok, setOk] = useState(true)
-  return <button className="vg-tile" onClick={() => p.start({ kind: 'window', value: p.w.id, title: p.w.app })}>
-    <span className="vg-tile-pic">{ok ? <img src={`/bigeye/windows/thumb?id=${encodeURIComponent(p.w.id)}`} alt="" loading="lazy" onError={() => setOk(false)} /> : <Icon.window size={30} />}</span>
-    <b>{p.w.app}</b><small title={p.w.title}>{p.w.title || `${p.w.width} × ${p.w.height}`}</small>
+  const [ok, setOk] = useState(!p.w.minimised)
+  return <button className={`bigeye-tile ${p.w.minimised ? 'bigeye-mini' : ''}`} onClick={() => p.start({ kind: 'window', value: p.w.id, title: p.w.app })}>
+    <span className="bigeye-tile-pic">{ok ? <img src={`/bigeye/windows/thumb?id=${encodeURIComponent(p.w.id)}`} alt="" loading="lazy" onError={() => setOk(false)} /> : p.w.minimised ? <Icon.mini /> : <Icon.window size={30} />}{p.w.minimised && <em>已最小化</em>}</span>
+    <b>{p.w.app}</b><small>{p.w.title || `${p.w.width} × ${p.w.height}`}</small>
   </button>
+}
+
+/** Everything that was recorded, from every watch. */
+function Library(p: { s: State; act: Act; close(): void }) {
+  const box = useRef<HTMLDivElement>(null)
+  useAway(true, [box], p.close)
+  const [id, setId] = useState<string>()
+  const clips = p.s.clips.filter(c => c.state === 'saved' || c.state === 'failed')
+  const shown = clips.find(c => c.id === id && c.state === 'saved')
+  return <div className="bigeye-sheet-back">
+    <div className="bigeye-sheet bigeye-lib" ref={box} role="dialog" aria-label="录下的">
+      <header>{shown ? <button className="bigeye-back" onClick={() => setId(undefined)} aria-label="回到列表"><Icon.back /></button> : null}<b>{shown ? shown.names.join('、') : '录下的'}</b>{shown ? <small>{when(shown.at)} · {shown.source}</small> : <small>{clips.length} 段</small>}<span className="bigeye-grow" />
+        {shown ? <button className="bigeye-btn bigeye-small" onClick={() => p.act('clip/reveal', { id: shown.id })}><Icon.folder size={14} />在文件夹里看</button> : <button className="bigeye-btn bigeye-small" onClick={() => p.act('reveal')}><Icon.folder size={14} />打开文件夹</button>}
+        <button className="bigeye-ghost" onClick={p.close} aria-label="关闭"><Icon.x /></button></header>
+      {shown ? <div className="bigeye-lib-play"><video key={shown.id} src={direct(`/bigeye/clip?id=${shown.id}`)} controls autoPlay playsInline /></div>
+        : <div className="bigeye-sheet-body">
+          {!clips.length ? <p className="bigeye-sheet-note">还没有录下什么</p> : <div className="bigeye-lib-list">
+            {clips.map(c => <div key={c.id} className="bigeye-item">
+              <button className="bigeye-item-main" disabled={c.state !== 'saved'} onClick={() => setId(c.id)}>
+                <span className="bigeye-item-pic"><img src={`/bigeye/clip/thumb?id=${c.id}`} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = 'hidden' }} /><Icon.play size={18} /></span>
+                <span className="bigeye-item-txt"><b>{c.names.join('、')}</b><small>{c.state === 'failed' ? <span className="bigeye-bad">{c.error ?? '没存下来'}</span> : <span>{when(c.at)} · {span(Math.round((c.to - c.from) / 1000))} · {c.source}</span>}</small></span>
+              </button>
+              <span className="bigeye-item-tools"><button className="bigeye-ghost" onClick={() => p.act('clip/remove', { id: c.id })} data-tip="删掉这段录像" aria-label="删掉这段录像"><Icon.trash /></button></span>
+            </div>)}
+          </div>}
+        </div>}
+    </div>
+  </div>
 }
