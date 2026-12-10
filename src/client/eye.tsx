@@ -25,22 +25,22 @@ export function Eye(p: { size: number; wide?: boolean; busy?: boolean }) {
     window.addEventListener('dragover', move, { passive: true })
     return () => { cancelAnimationFrame(raf); window.removeEventListener('pointermove', move); window.removeEventListener('dragover', move) }
   }, [])
-  return <svg ref={root} className={`vg-eye ${p.wide ? 'vg-wide' : ''} ${p.busy ? 'vg-busy' : ''}`} viewBox="0 0 512 512" width={p.size} height={p.size} aria-hidden>
+  return <svg ref={root} className={`bigeye-eye ${p.wide ? 'bigeye-wide' : ''} ${p.busy ? 'bigeye-busy' : ''}`} viewBox="0 0 512 512" style={{ width: p.size, height: p.size, flex: 'none', display: 'block' }} aria-hidden>
     <defs>
-      <linearGradient id="vg-eye-body" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#FF9A2E" /><stop offset="1" stopColor="#FF7A12" /></linearGradient>
-      <clipPath id="vg-eye-shape"><path d="M52 92C52 44 103 14 145 38L456 214C489 233 489 279 456 298L145 474C103 498 52 468 52 420Z" /></clipPath>
-      <clipPath id="vg-eye-white"><circle cx="215" cy="262" r="136" /></clipPath>
+      <linearGradient id="bigeye-eye-body" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#FF9A2E" /><stop offset="1" stopColor="#FF7A12" /></linearGradient>
+      <clipPath id="bigeye-eye-shape"><path d="M52 92C52 44 103 14 145 38L456 214C489 233 489 279 456 298L145 474C103 498 52 468 52 420Z" /></clipPath>
+      <clipPath id="bigeye-eye-white"><circle cx="215" cy="262" r="136" /></clipPath>
     </defs>
-    <g clipPath="url(#vg-eye-shape)">
-      <rect width="512" height="512" fill="url(#vg-eye-body)" />
+    <g clipPath="url(#bigeye-eye-shape)">
+      <rect width="512" height="512" fill="url(#bigeye-eye-body)" />
       <circle cx="215" cy="262" r="136" fill="#fff" />
-      <g clipPath="url(#vg-eye-white)">
-        <g ref={pupil} className="vg-eye-pupil" style={{ transform: 'translate(30px, 0)' }}>
+      <g clipPath="url(#bigeye-eye-white)">
+        <g ref={pupil} className="bigeye-eye-pupil" style={{ transform: 'translate(30px, 0)' }}>
           <circle cx="215" cy="262" r="90" fill="#14213D" />
           <circle cx="255" cy="218" r="22" fill="#fff" />
         </g>
       </g>
-      <path className="vg-eye-lid" d="M40 0H520V250L470 232C420 200 370 160 300 148C240 128 190 122 130 134C95 130 70 110 40 86Z" fill="#E84E0F" />
+      <path className="bigeye-eye-lid" d="M40 0H520V250L470 232C420 200 370 160 300 148C240 128 190 122 130 134C95 130 70 110 40 86Z" fill="#E84E0F" />
     </g>
   </svg>
 }

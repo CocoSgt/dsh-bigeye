@@ -7,24 +7,33 @@ export interface Then { record: boolean; sound: Sound; say: boolean }
 export interface Point { id: string; text: string; on: boolean; level: Level; then?: Then }
 export const thenOf = (p: Point): Then => ({ record: true, sound: '', say: false, ...p.then })
 export const SOUNDS: { id: Sound; name: string }[] = [{ id: '', name: '不响' }, { id: 'ding', name: '叮' }, { id: 'bell', name: '铃' }, { id: 'alarm', name: '警报' }]
-export interface Win { id: string; app: string; title: string; width: number; height: number }
+export interface Win { id: string; app: string; title: string; width: number; height: number; minimised?: boolean }
 export interface Windows { supported: boolean; allowed: boolean; windows: Win[] }
-export interface Clip { id: string; at: number; names: string[]; pointIds: string[]; from: number; to: number; source: string; state: 'recording' | 'saving' | 'saved' | 'failed'; error?: string }
+export interface Clip { id: string; at: number; names: string[]; pointIds: string[]; from: number; to: number; source: string; state: 'recording' | 'saving' | 'saved' | 'failed'; error?: string; watch?: string }
 export interface Source { kind: 'camera' | 'screen' | 'window' | 'url' | 'push' | 'replay'; value: string; title: string }
 export interface Hit { pointId: string; from: number; to: number; best: number }
 export interface Tick { t: number; s: Record<string, number> }
 export interface ScanInfo { id: string; path: string; title: string; duration: number; at: number }
-export interface ScanView extends ScanInfo { state: 'opening' | 'reading' | 'done' | 'paused' | 'failed'; error?: string; size: [number, number]; progress: { first: number; all: number }; hits: Hit[]; proxy: { state: 'none' | 'making' | 'ready' | 'failed'; pct: number }; lanes: Record<string, [number, number][]> }
-export interface WatchView { id: string; source: Source; state: 'opening' | 'waiting' | 'running' | 'retrying' | 'stopped' | 'failed'; error?: string; startedAt: number; ms: number; pushUrl?: string; recording: boolean; happening: string[]; ticks: Tick[] }
+export interface ScanView extends ScanInfo { state: 'opening' | 'reading' | 'done' | 'paused' | 'failed'; error?: string; size: [number, number]; progress: { first: number; all: number }; hits: Hit[]; proxy: { state: 'none' | 'making' | 'ready' | 'failed'; pct: number }; lanes: Record<string, [number, number][]>; points: Point[] }
+/** A stretch of watching. It stays after it has ended, until it is closed or another begins. */
+export interface WatchView {
+  id: string; source: Source; state: 'opening' | 'waiting' | 'running' | 'retrying' | 'failed' | 'paused' | 'ended'; error?: string
+  startedAt: number; endedAt?: number; pauses: [number, number | null][]; points: Point[]; ticks: Tick[]; ms: number; pushUrl?: string
+  recording: boolean; happening: string[]
+  /** The stretch of which small pictures were kept (watch/frame). */
+  frames: { from: number; to: number } | null
+  /** A window being watched: in sight, put at the edge of the screen, or out of sight. */
+  window?: 'shown' | 'tucked' | 'hidden'
+}
 export interface Step { id: string; state: 'wait' | 'run' | 'done' | 'fail'; pct?: number; detail?: string }
 /** Something BigEye does when it sees something. Made in DSH's chat; shown and switched here. */
 export interface Action { id: string; name: string; on: boolean; kept: boolean; when: string; target?: string; quick?: boolean; pointId?: string; does: string; gap: number; runs: number; last?: { at: number; ok: boolean; why?: string; worked?: boolean } }
 export interface State {
-  setup: { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string }
+  setup: { ready: boolean; running: boolean; steps: Step[]; error?: string; bytes: number; blocked?: string; newer?: boolean }
   engine: { status: 'off' | 'starting' | 'ready' | 'failed'; error?: string; device?: string }
   settings: { pre: number; post: number; saveDir: string; notify: boolean; pushKey: string; hands?: boolean; codes?: 'off' | 'copy' | 'fill'; codeSites?: string[] }
   actions?: Action[]; looking?: Record<string, [number, number, number, number]>; mac?: boolean
-  points: Point[]; recents: Source[]; scans: ScanInfo[]; clips: Clip[]
+  recents: Source[]; scans: ScanInfo[]; clips: Clip[]
   watch?: WatchView; scan?: ScanView; fetching?: { title: string; pct: number; error?: string }
 }
 export type Act = <T>(route: string, body?: unknown) => Promise<T | undefined>
@@ -43,10 +52,16 @@ export const LEVELS: Record<Level, { name: string; at: number; tip: string }> = 
   loose: { name: '灵敏', at: 0.45, tip: '宁可多找，可能有误报' }, normal: { name: '适中', at: 0.6, tip: '一般用这个' }, strict: { name: '严格', at: 0.8, tip: '很有把握才算' },
 }
 export const IDEAS = ['有人走进画面', '有动物出现', '有车停下来']
+/** How many things one picture can be watched for. */
+export const MOST = 6
+/** Where films are played from. The desktop app's own pages cannot jump in a film that comes through them, so films come straight from the host. */
+export const direct = (path: string) => `${(globalThis as any).__DSH_TRANSPORT__?.streamBaseUrl ?? ''}${path}`
+/** HH:MM, for a stretch of the day. */
+export const hm = (t: number) => hms(t).slice(0, 5)
 
 const two = (n: number) => String(n).padStart(2, '0')
 export const clock = (s: number) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return `${h ? `${h}:${two(m)}` : m}:${two(s % 60)}` }
-export const hms = (t: number) => new Date(t).toLocaleTimeString('zh-CN', { hour12: false })
+export const hms = (t: number) => { const d = new Date(t); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}` }
 export const when = (t: number) => { const d = new Date(t), now = new Date(); return d.toDateString() === now.toDateString() ? hms(t) : `${d.getMonth() + 1}月${d.getDate()}日 ${hms(t).slice(0, 5)}` }
 export const ago = (t: number) => { const d = (Date.now() - t) / 1000; return d < 90 ? '刚刚' : d < 3600 ? `${Math.round(d / 60)} 分钟前` : d < 86400 ? `${Math.round(d / 3600)} 小时前` : `${Math.round(d / 86400)} 天前` }
 /** A length in everyday words: 45 秒, 1 分 30 秒, 1 小时. */
@@ -88,7 +103,6 @@ export function parseSpan(text: string, unit: Unit = 's'): number | undefined {
 
 /** The steps of − and +. */
 export const STEPS = [0, 5, 10, 15, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1800, 3600]
-export const PRESETS = [5, 10, 30, 60, 120, 300, 600, 1800]
 
 /** Round gaps for a ruler, in seconds. */
 export const RULER = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200]
