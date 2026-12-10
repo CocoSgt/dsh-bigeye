@@ -200,7 +200,7 @@ export function Dock(p: {
     {p.progress !== undefined && <div className={`vg-dock-prog ${p.reading ? 'vg-run' : ''}`}><i style={{ width: `${p.progress * 100}%` }} /></div>}
     <div className="vg-dock-rows">
       <div className="vg-dock-row vg-ruler-row"><div className="vg-dock-g vg-corner">{p.corner}</div>
-        <div className="vg-dock-t vg-ruler">{marks.map(m => <span key={m.t} className={m.major ? 'vg-major' : ''} style={{ left: pos(m.t) }}>{m.major && (p.now === undefined ? m.t < p.from + len * 0.955 : m.t < p.now - len * 0.1) ? <b>{p.ruler(m.t, step)}</b> : null}</span>)}
+        <div className="vg-dock-t vg-ruler">{marks.map(m => <span key={m.t} className={m.major ? 'vg-major' : ''} style={{ left: pos(m.t) }}>{m.major && (p.now === undefined ? m.t < p.from + len * 0.955 : m.t < p.now - len * (w ? Math.min(0.4, 112 / w) : 0.15)) ? <b>{p.ruler(m.t, step)}</b> : null}</span>)}
           {p.now !== undefined && <span className="vg-now" style={{ left: pos(p.now) }}><b>现在</b></span>}
         </div>
       </div>
