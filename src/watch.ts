@@ -186,7 +186,7 @@ export class Watch {
       ...(input.copy ? ['-c:v', 'copy'] : [...encode, '-r', '25', '-g', '50']),
       '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', '-reset_timestamps', '1', join(this.ring, `${String(run1).padStart(4, '0')}-%08d.ts`),
       '-map', '0:v:0', '-an', '-vf', "fps=6,scale='min(1280,iw)':-2", '-q:v', '5', '-f', 'mjpeg', 'pipe:1',
-      '-map', '0:v:0', '-an', '-vf', `fps=1/${FRAME_S},scale='min(640,iw)':-2`, '-q:v', '6', '-f', 'image2', '-strftime', '1', join(this.frames, '%Y%m%d%H%M%S.jpg'),
+      '-map', '0:v:0', '-an', '-vf', `fps=1/${FRAME_S},scale='min(960,iw)':-2`, '-q:v', '6', '-f', 'image2', '-strftime', '1', join(this.frames, '%Y%m%d%H%M%S.jpg'),
       ...(quick ? ['-map', '0:v:0', '-an', '-vf', `fps=${QUICK.fps},scale=${QUICK.width}:${QUICK.height},format=gray`, '-f', 'rawvideo', 'pipe:3'] : []),
     ], { stdio: [input.feed ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(quick ? ['pipe' as const] : [])] })
     this.ff = ff

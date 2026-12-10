@@ -15,17 +15,20 @@ In DSH, open **Plugins → Install third-party plugin** and enter `dsh-bigeye`. 
 ## Use
 
 1. Click **BigEye** in the sidebar, then the one button there (一键准备). Nothing has to be installed beforehand: it fetches its own Python, packages, ffmpeg and the model, about 12 GB, once. A copy of the model you already have is used as it is.
-2. **Live**: a camera, the screen, a stream pushed from OBS, or the address of a live room or RTSP camera. Write what to look for, such as “someone walks up to the door”. Each time it happens, 1 minute before and after is saved to `Movies/BigEye` (0 seconds to 1 hour, top right).
-3. **Files**: drop a video in. It looks through roughly, then closely, listing what it finds as it goes. Click one to jump there; ↑ ↓ for the next, space to play.
+2. **Live**: one app's window (Mac), the whole screen, a camera, a stream pushed from OBS, or the address of a live room or RTSP camera. Write what to look for, such as “someone walks up to the door”. Each time it happens, 1 minute before and after is saved to `Movies/BigEye` (0 seconds to 1 hour, in the settings). It can also ring, or say it aloud.
+   - Going **back** only leaves the page: it goes on watching. **Pause** is a rest. After **End**, all of it can still be looked back at on the timeline.
+   - A window that is covered is seen all the same. A minimised one is kept at the edge of the screen, a sliver of it showing (this needs the Accessibility permission), and put back in the end.
+3. **Files**: drop a video in and write what to look for. It lists what it finds as it goes; click one and only that is played.
+4. **Acting on it** (Mac): tell DSH “when … happens, click it for me”. Once it has worked it is remembered. The person has to turn this on in BigEye's settings first. It does not get past human verification and does not pay for anything; most online games forbid automation and may ban you for it.
 
 Each thing to look for can be set to sensitive, normal or strict, and the list changes at once. Describe what can be **seen**: “someone in red” works better than “someone suspicious”.
 
-The agent can use it too: `bigeye_status`, `bigeye_watch`, `bigeye_scan`, `bigeye_points`, `bigeye_cut`, `bigeye_stop`.
+The agent can use it too: `bigeye_status`, `bigeye_watch`, `bigeye_scan`, `bigeye_points`, `bigeye_find`, `bigeye_action`, `bigeye_cut`, `bigeye_stop`.
 
 ## Needs
 
 - A Mac with Apple silicon, or Linux / Windows (an NVIDIA card is best). Version 0.1 has only been tried on a Mac.
-- OBS, web live streams and local files have been tried. Cameras and screen capture have not; please open an issue if they fail.
+- OBS, web live streams and local files have been tried. App windows, the screen, cameras and acting have been tried little; please open an issue if they fail.
 - 16 GB of memory, better 24 GB: the model takes about 11 GB while watching and leaves after 10 idle minutes.
 
 ## Speed (MacBook Air M5)
