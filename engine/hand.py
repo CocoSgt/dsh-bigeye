@@ -170,7 +170,12 @@ def read():
 
     def wait(start):
         got, ready = [], threading.Event()
-        start(lambda *a: (got.extend(a), ready.set()))
+
+        def then(*a):
+            got.extend(a)
+            ready.set()
+
+        start(then)
         return got if ready.wait(8) else [None, None]
 
     if not Quartz.CGPreflightScreenCaptureAccess():

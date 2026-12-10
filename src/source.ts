@@ -117,7 +117,8 @@ export const MAC_PACKAGES = ['pyobjc-framework-ScreenCaptureKit', 'pyobjc-framew
 export async function windows(python: string): Promise<{ allowed: boolean; windows: Window[] }> {
   return JSON.parse(await output(python, [SCRIPT, 'list', '--ask'], { timeout: 20_000 }))
 }
-export const windowThumb = (python: string, id: string, file: string) => output(python, [SCRIPT, 'thumb', id, file], { timeout: 15_000 })
+/** A picture of each, made one after the other. */
+export const windowThumbs = (python: string, list: { id: string; file: string }[]) => output(python, [SCRIPT, 'thumbs', ...list.flatMap(x => [x.id, x.file])], { timeout: 30_000 })
 
 /** May windows be moved? (A minimised one has no picture: it is put at the edge of the screen instead.) Asks, the first time. */
 export const mayMove = async (python: string) => (JSON.parse(await output(python, [SCRIPT, 'allow'], { timeout: 15_000 })) as { allowed: boolean }).allowed

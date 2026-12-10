@@ -6,10 +6,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Actions, Codes, Hand, inWords } from './act.ts'
 import { Engine } from './engine.ts'
-import { output, places } from './proc.ts'
+import { output, places, sleep } from './proc.ts'
 import { hits, Scan, scanInfo } from './scan.ts'
 import { ffmpeg, Setup } from './setup.ts'
-import { cameraAllowed, devices, open, play, privacySettings, type Sound, SOUNDS, type Source, type Ways, MAC_PACKAGES, mayMove, windows, windowThumb } from './source.ts'
+import { cameraAllowed, devices, open, play, privacySettings, type Sound, SOUNDS, type Source, type Ways, MAC_PACKAGES, mayMove, windows, windowThumbs } from './source.ts'
 import { type Action, addPoint, type Level, LEVELS, newId, type Point, Store, type Then } from './store.ts'
 import { safe, Watch } from './watch.ts'
 
@@ -42,7 +42,11 @@ export class Service {
       sees: async (jpeg, what) => { const id = newId(); const r = await this.engine.tick(id, 0, jpeg, [what]); this.engine.forget({ session: id }); return r.scores[0]! },
     } })
     this.codes = new Codes({ store: this.store, hand: this.hand, copy, log })
-    if (this.setup.state().ready) this.codes.sync()
+    if (this.setup.state().ready) {
+      this.codes.sync()
+      // So that the list of windows is there at once when it is asked for.
+      if (process.platform === 'darwin') void this.setup.extra(MAC_PACKAGES).catch(() => {})
+    }
     rmSync(at.ring, { recursive: true, force: true }) // left by a crash
     this.watch = Watch.last(this.watching())
   }
@@ -132,14 +136,28 @@ export class Service {
     if (process.platform !== 'darwin') return { supported: false, allowed: false, windows: [] }
     this.needReady()
     await this.setup.extra(MAC_PACKAGES)
-    return { supported: true, ...await windows(places(this.config.dataDir).python) }
+    const { python, thumbs } = places(this.config.dataDir), l = await windows(python)
+    // Their pictures are on the way before the page asks for them.
+    mkdirSync(thumbs, { recursive: true })
+    for (const w of l.windows) rmSync(this.thumbOf(w.id), { force: true })
+    const seen = l.windows.filter(w => !w.minimised)
+    if (seen.length) this.thumbing = windowThumbs(python, seen.map(w => ({ id: w.id, file: this.thumbOf(w.id) }))).then(() => {}, err => this.log(`windows: ${(err as Error).message}`))
+    return { supported: true, ...l }
   }
 
-  /** A picture of a window now. */
+  private thumbing?: Promise<void>
+  private thumbOf(id: string): string { return join(places(this.config.dataDir).thumbs, `window-${createHash('sha1').update(id).digest('hex').slice(0, 12)}.jpg`) }
+
+  /** A picture of a window, as it was when they were listed. */
   async windowThumb(id: string): Promise<string> {
-    const dir = places(this.config.dataDir).thumbs, file = join(dir, `window-${createHash('sha1').update(id).digest('hex').slice(0, 12)}.jpg`)
-    mkdirSync(dir, { recursive: true })
-    await windowThumb(places(this.config.dataDir).python, id, file)
+    const file = this.thumbOf(id)
+    let over = false
+    void this.thumbing?.then(() => { over = true })
+    // Whole files only: the next one begun, or all of them done.
+    for (let n = 0; n < 150 && !over && this.thumbing; n++) {
+      if (existsSync(file) && Date.now() - statSync(file).mtimeMs > 120 && statSync(file).size) break
+      await sleep(80)
+    }
     return file
   }
 

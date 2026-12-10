@@ -3,7 +3,7 @@ One app's window on a Mac, as pictures (ScreenCaptureKit): it is seen also where
 screen, without the windows of the app this runs in.
 
     python window.py list                  what there is to watch, as JSON
-    python window.py thumb ID FILE         one picture of it, JPEG
+    python window.py thumbs ID FILE ...    one picture of each, JPEG
     python window.py stream ID             its size as JSON on stderr, then raw BGRA pictures on stdout, FPS a second
     python window.py screen N              the same of a screen
     python window.py allow                 may windows be moved? Asks the person, the first time
@@ -41,7 +41,11 @@ SYSTEM = ("com.apple.dock", "com.apple.WindowManager", "com.apple.controlcenter"
 def wait(start, seconds=10):
     """Run something that answers through a completion handler."""
     got, done = [], threading.Event()
-    start(lambda *a: (got.extend(a), done.set()))
+    def then(*a):  # what it returns is not for anybody: it has to be nothing
+        got.extend(a)
+        done.set()
+
+    start(then)
     if not done.wait(seconds):
         raise SystemExit("the system did not answer")
     return got
@@ -76,6 +80,19 @@ def windows():
     return sorted(out, key=lambda w: (not w.isOnScreen(), -w.frame().size.width * w.frame().size.height))
 
 
+def listed():
+    """What somebody may mean: what is on the screen; and of an app with nothing on it, its largest (minimised, most likely)."""
+    out, apps = [], {}
+    for w in windows():
+        app = w.owningApplication().bundleIdentifier()
+        n = apps.get(app, 0)
+        if n >= (3 if w.isOnScreen() else 1):
+            continue
+        apps[app] = n + 1
+        out.append(w)
+    return out[:30]
+
+
 def find(wanted):
     bundle, _, number = wanted.rpartition("/")
     mine = [w for w in windows() if w.owningApplication().bundleIdentifier() == bundle]
@@ -104,11 +121,11 @@ def settings(f, width, height, widest):
     return c
 
 
-def thumb(wanted, file):
-    f, c = fitted(find(wanted), 480)
+def thumb(w, file):
+    f, c = fitted(w, 480)
     image, error = wait(lambda then: SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(f, c, then))
     if image is None:
-        raise SystemExit(str(error))
+        return
     url = Quartz.CFURLCreateFromFileSystemRepresentation(None, file.encode(), len(file.encode()), False)
     to = Quartz.CGImageDestinationCreateWithURL(url, "public.jpeg", 1, None)
     Quartz.CGImageDestinationAddImage(to, image, {Quartz.kCGImageDestinationLossyCompressionQuality: 0.75})
@@ -330,6 +347,10 @@ def window(wanted):
 
 
 if __name__ == "__main__":
+    from AppKit import NSApplication, NSApplicationActivationPolicyProhibited
+
+    # Pictures of windows need the window server, which a bare program is not yet talking to. (Nothing in the Dock.)
+    NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyProhibited)
     what, rest = sys.argv[1], sys.argv[2:]
     allowed = bool(Quartz.CGPreflightScreenCaptureAccess())
     if what == "list":
@@ -338,7 +359,7 @@ if __name__ == "__main__":
         print(json.dumps({"allowed": allowed, "windows": [{
             "id": f"{w.owningApplication().bundleIdentifier()}/{w.windowID()}", "app": w.owningApplication().applicationName(),
             "title": w.title() or "", "width": int(w.frame().size.width), "height": int(w.frame().size.height), "minimised": not w.isOnScreen(),
-        } for w in windows()][:40] if allowed else []}, ensure_ascii=False))
+        } for w in listed()] if allowed else []}, ensure_ascii=False))
         sys.exit(0)
     if what == "allow":
         print(json.dumps({"allowed": bool(AX.AXIsProcessTrustedWithOptions({AX.kAXTrustedCheckOptionPrompt: True}))}))
@@ -346,8 +367,11 @@ if __name__ == "__main__":
     if not allowed:
         print("not allowed to record the screen", file=sys.stderr)
         sys.exit(4)
-    if what == "thumb":
-        thumb(*rest)
+    if what == "thumbs":
+        there = {f"{w.owningApplication().bundleIdentifier()}/{w.windowID()}": w for w in windows()}
+        for wanted, file in zip(rest[::2], rest[1::2]):
+            if wanted in there:
+                thumb(there[wanted], file)
     elif what == "screen":
         stream(*screen(int(rest[0])))
     else:

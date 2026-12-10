@@ -10,6 +10,7 @@ import { homedir, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { find, output, places, sleep, WIN } from './proc.ts'
+import { MAC_PACKAGES } from './source.ts'
 
 export const REPO = 'lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct'
 /** The model brings its own code, which runs here: only ever this exact, looked-at version. */
@@ -108,7 +109,7 @@ export class Setup {
       await go('packages', async st => {
         if (this.packagesReady()) return
         const uv = await this.uv(index, st)
-        const args = ['pip', 'install', '--python', this.at.python, '--index-url', index, ...(process.platform === 'darwin' ? [] : ['--torch-backend', 'auto']), ...PACKAGES]
+        const args = ['pip', 'install', '--python', this.at.python, '--index-url', index, ...(process.platform === 'darwin' ? MAC_PACKAGES : ['--torch-backend', 'auto']), ...PACKAGES]
         // uv says what it starts on and what has arrived: "Downloading torch (78.3MiB)", "Downloaded torch".
         const sizes = new Map<string, number>(), got = new Set<string>()
         await output(uv, args, {
@@ -127,6 +128,7 @@ export class Setup {
           },
         })
         writeFileSync(this.stamp, this.recipe)
+        if (process.platform === 'darwin') writeFileSync(this.mark(MAC_PACKAGES), '')
       })
       await go('model', async st => { if (!this.model()) await this.download(st, abort.signal) })
       await go('start', async () => { await this.o.start() })
@@ -157,13 +159,13 @@ export class Setup {
     return file
   }
 
-  /** A few more packages, for what not everyone needs. */
+  private mark = (packages: string[]) => join(this.at.env, `.bigeye-${createHash('sha1').update(packages.join()).digest('hex').slice(0, 8)}`)
+  /** A few more packages, for those who had the rest before these were needed. */
   async extra(packages: string[]): Promise<void> {
-    const mark = join(this.at.env, `.bigeye-${createHash('sha1').update(packages.join()).digest('hex').slice(0, 8)}`)
-    if (existsSync(mark)) return
+    if (existsSync(this.mark(packages))) return
     const index = await faster(INDEXES, async i => new URL((await wheels(i)).at(-1)!.url).href)
     await output(await this.uv(index, { id: 'packages', state: 'run' }), ['pip', 'install', '--python', this.at.python, '--index-url', index, ...packages], { timeout: 180_000 })
-    writeFileSync(mark, '')
+    writeFileSync(this.mark(packages), '')
   }
 
   private async download(st: Step, signal: AbortSignal): Promise<void> {
